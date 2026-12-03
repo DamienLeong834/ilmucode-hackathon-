@@ -656,13 +656,100 @@ class CameraFeed {
       }
     }
 
-    if (suspicious) { this.beginTest(reason, verdict); return; }
+    if (suspicious) { this.beginAiGate(reason, verdict); return; }
 
     if (!moving && body.posture === "LYING") {
       this.setState("SLEEPING", "Resting — lying down");
     } else {
       this.setState("WATCHING", moving ? "" : `Still for ${Math.floor(stillFor)}s`);
     }
+  }
+
+  // ── AI fact-check gate: runs BEFORE the alarm and BEFORE escalation ──
+  // Suspicion triggers never alarm directly. First ILMU Vision looks at the
+  // current frame: if it sees a person calmly doing a normal activity
+  // (OK / SLEEPING), the trigger is cancelled silently — no beep, no alert.
+  // If the AI confirms concern (SUSPICIOUS/EMERGENCY) or is unreachable,
+  // the consciousness test proceeds as before.
+  async beginAiGate(reason, verdict) {
+    this.state = "SUSPICIOUS";
+    this.setState("SUSPICIOUS", `AI fact-check: ${reason}`);
+    logEvent("ai_gate", this.name, `Verifying before alarming: ${reason}`);
+
+    const verdictNow = await this.sceneCheckNow();
+    if (verdictNow && ["OK", "SLEEPING"].includes(verdictNow.state)) {
+      // AI saw a person calmly doing a normal activity — false alarm, stand down
+      this.sceneVerdict = verdictNow;
+      this.stillSince = performance.now(); // restart the stillness window
+      this.setState("WATCHING", `AI fact-check: ${verdictNow.scene} — normal activity, no check needed`);
+      logEvent("ai_cleared", this.name,
+        `AI verified: ${verdictNow.scene} (${verdictNow.reason}) — person does not need help.`);
+      return;
+    }
+
+    // AI confirms concern, or is unreachable — proceed to consciousness test
+    if (verdictNow) {
+      this.sceneVerdict = verdictNow;
+      reason = `${reason} — AI confirms: ${verdictNow.scene}`;
+    } else {
+      reason = `${reason} — AI unavailable, proceeding with check`;
+    }
+    this.beginTest(reason, this.sceneVerdict);
+  }
+
+  // one-shot scene check, independent of the periodic cadence
+  async sceneCheckNow() {
+    const src = this.mode === "cctv" ? this.relayImg : this.video;
+    const sw = src.naturalWidth || src.videoWidth;
+    const sh = src.naturalHeight || src.videoHeight;
+    if (!sw || !sh) return null;
+    const c = document.createElement("canvas");
+    c.width = 640;
+    c.height = Math.round(640 * (sh / sw));
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    const b64 = c.toDataURL("image/jpeg", 0.7).split(",")[1];
+    this.lastSceneCheck = Date.now();
+
+    try {
+      let data = null;
+      try {
+        const res = await fetch("/api/scene", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: b64 }),
+        });
+        if (res.ok) data = await res.json();
+      } catch (e) { /* no proxy deployment */ }
+
+      if (!data && CFG.ilmuKey.trim()) {
+        const res = await fetch("https://api.ilmu.ai/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json",
+                     "Authorization": `Bearer ${CFG.ilmuKey.trim()}` },
+          body: JSON.stringify({
+            model: "ilmu-vision-v1.3",
+            max_tokens: 160, temperature: 0.1,
+            messages: [
+              { role: "system", content: SYSTEM_POLICY },
+              { role: "user", content: [
+                { type: "text", text: SCENE_PROMPT },
+                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } },
+              ]},
+            ],
+          }),
+        });
+        if (res.ok) {
+          const d = await res.json();
+          const m = d.choices?.[0]?.message?.content?.match(/\{.*\}/s);
+          if (m) data = JSON.parse(m[0]);
+        }
+      }
+
+      if (data && ["OK", "SLEEPING", "SUSPICIOUS", "EMERGENCY"].includes(data.state)) {
+        return data;
+      }
+      return null;
+    } catch (e) { console.error("scene:", e); return null; }
   }
 
   beginTest(reason, verdict) {
@@ -695,6 +782,25 @@ class CameraFeed {
 
   async escalate(reason, verdict) {
     if (this.alerted) return;
+    // final AI fact-check before waking the family — the last chance to
+    // catch a false alarm (e.g. person absorbed in their phone, unresponsive
+    // to the beep but visibly fine on camera)
+    this.setState("SUSPICIOUS", "Final AI verification before alerting…");
+    const verdictNow = await this.sceneCheckNow();
+    if (verdictNow && ["OK", "SLEEPING"].includes(verdictNow.state)) {
+      this.sceneVerdict = verdictNow;
+      this.alerted = false;
+      this.stillSince = performance.now();
+      this.setState("WATCHING", `AI fact-check: ${verdictNow.scene} — person is fine, alert cancelled`);
+      logEvent("ai_cleared", this.name,
+        `AI verified before alert: ${verdictNow.scene} — no message sent to family.`);
+      return;
+    }
+    if (verdictNow) {
+      this.sceneVerdict = verdictNow;
+      reason = `${reason} — AI verified: ${verdictNow.scene}`;
+    }
+
     this.state = "ALERTED";
     this.alerted = true;
     this.setState("ALERTED", reason);
