@@ -48,7 +48,7 @@ body{
 .bg-glow::after{width:520px;height:520px;background:#666;bottom:-200px;right:-120px;animation-delay:-9s}
 @keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(50px,40px) scale(1.06)}}
 
-.app{position:relative;z-index:1;display:grid;grid-template-columns:230px 1fr;grid-template-rows:62px 1fr;height:100vh}
+.app{position:relative;z-index:1;display:grid;grid-template-rows:62px 1fr;height:100vh}
 header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 22px;border-bottom:1px solid var(--line);background:rgba(20,20,22,.6);backdrop-filter:blur(10px)}
 
 /* logo */
@@ -186,7 +186,7 @@ button.wide:hover{border-color:var(--line-2);background:var(--card3,#232326)}
     <div class="pill" id="connPill" style="margin-left:12px">● OFFLINE</div>
   </header>
 
-  <div class="app-inner" style="display:grid;grid-template-columns:1fr 330px;height:calc(100vh - 62px)">
+  <div class="app-inner" style="display:grid;grid-template-columns:1fr 340px;height:calc(100vh - 62px)">
     <main>
       <div class="controls">
         <div class="chip on" id="chipGrid"><i></i>Grid View</div>
