@@ -355,32 +355,10 @@ class CameraFeed {
     // clear the stale OFFLINE badge the moment a stream starts loading
     this.relayImg.addEventListener("load", () => {
       this.relayImg._lastFrame = Date.now();
-      // adapt tile shape to the stream so wide CCTV feeds don't letterbox.
-      // Clamp to sane landscape/portrait ranges — some cameras emit a rotated
-      // or square keyframe on connect that would otherwise wedge the tile.
-      const iw = this.relayImg.naturalWidth, ih = this.relayImg.naturalHeight;
-      if (iw && ih) {
-        const ar = iw / ih;
-        if (ar > 1.2 && ar < 2.6) {
-          const media = this.tile.querySelector(".cam-media");
-          media.style.aspectRatio = `${iw} / ${ih}`;
-          media.classList.add("adapted");
-        }
-      }
       if (this.running && (this.state === "IDLE" || !this.state))
         this.setState("WATCHING", "Stream connected.");
     });
     this.video.addEventListener("playing", () => {
-      // match tile shape to the video aspect too
-      const vw = this.video.videoWidth, vh = this.video.videoHeight;
-      if (vw && vh) {
-        const ar = vw / vh;
-        if (ar > 0.5 && ar < 2.6) {
-          const media = this.tile.querySelector(".cam-media");
-          media.style.aspectRatio = `${vw} / ${vh}`;
-          media.classList.add("adapted");
-        }
-      }
       if (this.running && (this.state === "IDLE" || !this.state))
         this.setState("WATCHING", "Stream connected.");
     });
