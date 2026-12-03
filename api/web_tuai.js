@@ -293,6 +293,7 @@ class CameraFeed {
     this.mode = cfgCamera.mode;
     this.relayUrl = cfgCamera.relayUrl || "";
     this.deviceId = cfgCamera.deviceId || "";
+    this.facing = cfgCamera.facing || (cfgCamera.mode === "phone" ? "environment" : "user");
     this.video = null; this.relayImg = null;
     this.hud = null; this.hudCtx = null;
     this.tile = null;
@@ -318,6 +319,7 @@ class CameraFeed {
       <div class="cam-head">
         <span class="cam-name">${this.name}</span>
         <span class="badge" id="badge-${this.index}">● OFFLINE</span>
+        <button class="cam-flip" data-idx="${this.index}" title="Flip front/back camera">🔄</button>
         <button class="cam-remove" data-idx="${this.index}" title="Remove">✕</button>
       </div>
       <div class="cam-media">
@@ -336,6 +338,9 @@ class CameraFeed {
     this.hud = tile.querySelector(".cam-hud");
     this.hudCtx = this.hud.getContext("2d");
     tile.querySelector(".cam-remove").addEventListener("click", () => removeFeed(this.index));
+    tile.querySelector(".cam-flip").addEventListener("click", async () => {
+      await this.flipCamera();
+    });
     return this;
   }
 
@@ -363,20 +368,34 @@ class CameraFeed {
       this.video.style.display = "none";
       this.relayImg.style.display = "block";
     } else {
+      // phone mode: prefer the BACK camera (higher resolution) via exact
+      // facingMode; fall back to the default camera if unavailable
       const constraints = this.deviceId
         ? { deviceId: { exact: this.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-        : { facingMode: this.mode === "phone" ? "environment" : "user",
-            width: { ideal: 1280 }, height: { ideal: 720 } };
+        : this.mode === "phone" && this.facing !== "user"
+          ? { facingMode: { ideal: "environment" },
+              width: { ideal: 1920 }, height: { ideal: 1080 } }
+          : { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } };
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
           video: constraints, audio: false,
         });
       } catch (err) {
-        this.setState("IDLE", "Camera denied: " + err.message);
-        logEvent("error", this.name, "getUserMedia failed: " + err.message);
-        return false;
+        // retry once without facingMode — some devices lock the camera
+        try {
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+          });
+        } catch (err2) {
+          this.setState("IDLE", "Camera denied: " + err2.message);
+          logEvent("error", this.name, "getUserMedia failed: " + err2.message);
+          return false;
+        }
       }
       this.video.srcObject = this.stream;
+      // front camera is mirrored; back camera shows the real world — don't flip
+      this.video.style.transform =
+        (this.mode === "phone" && this.facing !== "user") ? "none" : "scaleX(-1)";
       await this.video.play();
       this.relayImg.style.display = "none";
       this.video.style.display = "block";
@@ -384,6 +403,15 @@ class CameraFeed {
     this.running = true;
     this.sessionStart = Date.now();
     return true;
+  }
+
+  async flipCamera() {
+    if (this.mode !== "phone" || !this.running) return;
+    this.facing = this.facing === "user" ? "environment" : "user";
+    // restart the stream with the new facing
+    this.running = false;
+    this.stopSources();
+    await this.start();
   }
 
   stop() {
