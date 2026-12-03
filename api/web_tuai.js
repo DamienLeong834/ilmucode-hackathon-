@@ -355,10 +355,22 @@ class CameraFeed {
     // clear the stale OFFLINE badge the moment a stream starts loading
     this.relayImg.addEventListener("load", () => {
       this.relayImg._lastFrame = Date.now();
+      // adapt tile shape to the stream so wide CCTV feeds don't letterbox
+      const iw = this.relayImg.naturalWidth, ih = this.relayImg.naturalHeight;
+      if (iw && ih) {
+        const media = this.tile.querySelector(".cam-media");
+        media.style.aspectRatio = `${iw} / ${ih}`;
+      }
       if (this.running && (this.state === "IDLE" || !this.state))
         this.setState("WATCHING", "Stream connected.");
     });
     this.video.addEventListener("playing", () => {
+      // match tile shape to the video aspect too
+      const vw = this.video.videoWidth, vh = this.video.videoHeight;
+      if (vw && vh) {
+        const media = this.tile.querySelector(".cam-media");
+        media.style.aspectRatio = `${vw} / ${vh}`;
+      }
       if (this.running && (this.state === "IDLE" || !this.state))
         this.setState("WATCHING", "Stream connected.");
     });
@@ -603,9 +615,9 @@ class CameraFeed {
     } else if (body.posture === "LYING" && bentFor >= 5) {
       suspicious = true;
       reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°)`;
-    } else if (body.posture === "BENT" && bentFor >= 15) {
+    } else if (body.posture === "BENT" && bentFor >= 30 && body.angle >= 45) {
       suspicious = true;
-      reason = `Slumped posture held ${Math.round(bentFor)}s`;
+      reason = `Slumped posture held ${Math.round(bentFor)}s (${Math.round(body.angle)}°)`;
     }
 
     if (verdict && Date.now() - this.lastSceneCheck < 35000) {
