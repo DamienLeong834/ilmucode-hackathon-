@@ -57,6 +57,8 @@ const S = {
   sessionStart: null,
   fpsFrames: 0,
   fpsWindow: performance.now(),
+  lastPose: 0,
+  lastDom: 0,
   restZoneCandidates: null,
 };
 
@@ -675,9 +677,11 @@ async function loop() {
     $("tileFps").textContent = Math.round(S.fps);
   }
 
-  // pose analysis — runs on whatever the selected source shows
+  // pose analysis — throttled to ~15fps: full-rate adds nothing (posture
+  // changes take seconds) but costs continuous GPU. Render stays at full fps.
   const srcFrame = captureSourceFrame();
-  if (poseLandmarker && srcFrame && srcFrame.width > 0) {
+  if (poseLandmarker && srcFrame && srcFrame.width > 0 && now - S.lastPose >= 66) {
+    S.lastPose = now;
     const result = poseLandmarker.detectForVideo(srcFrame, now);
     const landmarks = result.landmarks;
     const body = analyseBody(landmarks, now);
@@ -696,9 +700,10 @@ async function loop() {
     sceneCheck(); // async fire-and-forget, rate-limited internally
   }
 
+  // tiles — throttle DOM writes to 4Hz (browsers reflow on every write)
+  if (now - S.lastDom < 250) return;
+  S.lastDom = now;
   drawHud();
-
-  // tiles
   const angle = S.bodyAngle;
   $("tilePosture").textContent = S.posture + (angle != null ? ` ${Math.round(angle)}°` : "");
   $("tilePosture").style.color =
