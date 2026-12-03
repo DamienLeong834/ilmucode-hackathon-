@@ -360,6 +360,7 @@ class CameraFeed {
       if (iw && ih) {
         const media = this.tile.querySelector(".cam-media");
         media.style.aspectRatio = `${iw} / ${ih}`;
+        media.classList.add("adapted");
       }
       if (this.running && (this.state === "IDLE" || !this.state))
         this.setState("WATCHING", "Stream connected.");
@@ -521,6 +522,11 @@ class CameraFeed {
     const badge = this.tile.querySelector(".badge");
     badge.textContent = `● ${state}`;
     badge.style.color = color;
+    // keep tile footer in sync (was stuck at "IDLE" forever)
+    const st = this.tile.querySelector(".cam-state");
+    if (st) { st.textContent = state; st.style.color = color; }
+    const info = this.tile.querySelector(".cam-info");
+    if (info) info.textContent = detail || "—";
   }
 
   // badge must always reflect stream health, even if the engine stalled.
@@ -609,29 +615,38 @@ class CameraFeed {
     if (this.state === "TESTING") { this.runTest(body.motion, now); return; }
 
     let suspicious = false, reason = "";
-    if (stillAlert) {
+    const verdictFresh = verdict && Date.now() - this.lastSceneCheck < 45000;
+    // A good AI verdict (person resting/sleeping/OK on a chosen resting place)
+    // vetoes the posture triggers — no more false-test loops on sofa recliners.
+    const aiSaysResting = verdictFresh &&
+      ["OK", "SLEEPING"].includes(verdict.state);
+    const aiSaysEmergency = verdictFresh && verdict.state === "EMERGENCY";
+
+    if (aiSaysEmergency) {
+      if (body.motion > 0.004) {
+        this.setState("WATCHING", `AI saw something concerning (${verdict.scene}) but the person is moving — conscious`);
+        return;
+      }
       suspicious = true;
-      reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s`;
-    } else if (body.posture === "LYING" && bentFor >= 5) {
-      suspicious = true;
-      reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°)`;
-    } else if (body.posture === "BENT" && bentFor >= 30 && body.angle >= 45) {
-      suspicious = true;
-      reason = `Slumped posture held ${Math.round(bentFor)}s (${Math.round(body.angle)}°)`;
+      reason = `AI scene check: ${verdict.scene} — ${verdict.reason}`;
+    } else if (!aiSaysResting) {
+      // only run posture triggers when the AI hasn't cleared the scene
+      if (stillAlert) {
+        suspicious = true;
+        reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s`;
+      } else if (body.posture === "LYING" && bentFor >= 20) {
+        suspicious = true;
+        reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°) — not yet cleared by AI`;
+      } else if (body.posture === "BENT" && bentFor >= 30 && body.angle >= 45) {
+        suspicious = true;
+        reason = `Slumped posture held ${Math.round(bentFor)}s (${Math.round(body.angle)}°)`;
+      }
     }
 
-    if (verdict && Date.now() - this.lastSceneCheck < 35000) {
+    if (verdictFresh) {
       if (verdict.state === "SLEEPING" && body.posture === "LYING") {
         this.setState("SLEEPING", `AI scene check: ${verdict.scene} — recognised as rest`);
         return;
-      }
-      if (verdict.state === "EMERGENCY") {
-        if (body.motion > 0.004) {
-          this.setState("WATCHING", `AI saw something concerning (${verdict.scene}) but the person is moving — conscious`);
-          return;
-        }
-        suspicious = true;
-        reason = `AI scene check: ${verdict.scene} — ${verdict.reason}`;
       }
     }
 
@@ -691,9 +706,12 @@ class CameraFeed {
 
   async sceneCheckTick() {
     if (!this.running) return;
-    const urgent = ["TESTING", "ALERTED", "SUSPICIOUS"].includes(this.state);
+    // urgent when already testing/alarmed OR when anyone is lying/still
+    // (the AI verdict is what vetoes a false posture trigger — get it fast)
+    const lying = this.bodies.some(b => b.posture === "LYING" || b.posture === "BENT");
+    const urgent = ["TESTING", "ALERTED", "SUSPICIOUS"].includes(this.state) || lying;
     const sinceLast = (Date.now() - this.lastSceneCheck) / 1000;
-    const due = urgent ? sinceLast >= 2 : sinceLast >= CFG.sceneInterval;
+    const due = urgent ? sinceLast >= 8 : sinceLast >= CFG.sceneInterval;
     if (!due) return;
 
     const src = this.mode === "cctv" ? this.relayImg : this.video;
@@ -795,6 +813,10 @@ class CameraFeed {
 
     // engine tick per body
     for (const b of this.bodies) this.engineTick(b, now);
+
+    // TuAI Vision scene check (ILMU AI) — runs on its own cadence,
+    // faster whenever the state is urgent (TESTING / ALERTED / lying)
+    this.sceneCheckTick();
 
     this.drawHud();
   }
