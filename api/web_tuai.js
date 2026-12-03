@@ -493,12 +493,18 @@ class CameraFeed {
 
   snapshotBlob() {
     return new Promise(resolve => {
-      const src = this.mode === "cctv" ? this.relayImg : this.video;
-      const c = document.createElement("canvas");
-      c.width = src.naturalWidth || src.videoWidth || 640;
-      c.height = src.naturalHeight || src.videoHeight || 480;
-      c.getContext("2d").drawImage(src, 0, 0);
-      c.toBlob(b => resolve(b), "image/jpeg", 0.85);
+      try {
+        const src = this.mode === "cctv" ? this.relayImg : this.video;
+        const c = document.createElement("canvas");
+        c.width = src.naturalWidth || src.videoWidth || 640;
+        c.height = src.naturalHeight || src.videoHeight || 480;
+        c.getContext("2d").drawImage(src, 0, 0);
+        // tainted canvas (cross-origin frame) throws here — resolve null,
+        // caller falls back to a text-only alert
+        c.toBlob(b => resolve(b), "image/jpeg", 0.85);
+      } catch (e) {
+        resolve(null);
+      }
     });
   }
 
@@ -683,10 +689,16 @@ class CameraFeed {
     alarmBeep(3);
     if (Date.now() - this.lastAlertAt > 300000) {
       this.lastAlertAt = Date.now();
-      const blob = this.snapshotBlob();
-      const ok = await sendTelegram(alertText(this.name, reason, verdict), blob);
+      const blob = await this.snapshotBlob();
+      let ok = blob
+        ? await sendTelegram(alertText(this.name, reason, verdict), blob)
+        : false;
+      if (!ok) {
+        // photo send failed (tainted frame or Telegram hiccup) — at least get the text out
+        ok = await sendTelegram(alertText(this.name, reason, verdict));
+      }
       logEvent(ok ? "notified" : "notify_failed", this.name,
-               ok ? "Telegram alert with snapshot delivered."
+               ok ? "Telegram alert delivered."
                   : "Telegram not configured/failed — logged locally.");
     }
   }
