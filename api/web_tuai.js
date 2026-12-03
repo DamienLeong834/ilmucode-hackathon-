@@ -110,46 +110,54 @@ function analyseBody(lm, prev) {
 
   const centre = { x: (sh.x + hp.x) / 2, y: (sh.y + hp.y) / 2 };
 
-  // motion from landmarks (shake-immune)
+  // EMA-smoothed landmarks for steady skeleton + jitter-free motion/bbox
+  let smoothed = lm.map(p => ({ x: p.x, y: p.y, v: vis(0) }));
+  if (prev && prev.landmarks && prev.landmarks.length === lm.length) {
+    smoothed = lm.map((p, i) => {
+      const prevP = prev.landmarks[i] || p;
+      return {
+        x: 0.75 * prevP.x + 0.25 * p.x,
+        y: 0.75 * prevP.y + 0.25 * p.y,
+        v: 0.7 * vis(i) + 0.3 * (prevP.v ?? vis(i)),
+      };
+    });
+  }
+
+  // motion measured on SMOOTHED landmarks — measures the person, not the noise
   let motion = 0;
   if (prev && prev.landmarks) {
     let sum = 0, n = 0;
-    for (let i = 0; i < Math.min(lm.length, prev.landmarks.length); i++) {
+    for (let i = 0; i < Math.min(smoothed.length, prev.landmarks.length); i++) {
       if (vis(i) > 0.5) {
-        sum += Math.hypot(lm[i].x - prev.landmarks[i].x,
-                          lm[i].y - prev.landmarks[i].y);
+        sum += Math.hypot(smoothed[i].x - prev.landmarks[i].x,
+                          smoothed[i].y - prev.landmarks[i].y);
         n++;
       }
     }
     motion = n ? sum / n : 0;
   }
 
-  // full-body bbox in raw model coordinates (mirroring applied at draw time)
+  // full-body bbox from smoothed landmarks (then smoothed itself across frames)
   let minX = 1, minY = 1, maxX = 0, maxY = 0;
-  for (let i = 0; i < lm.length; i++) {
-    if (vis(i) > 0.4) {
-      minX = Math.min(minX, lm[i].x); maxX = Math.max(maxX, lm[i].x);
-      minY = Math.min(minY, lm[i].y); maxY = Math.max(maxY, lm[i].y);
+  for (let i = 0; i < smoothed.length; i++) {
+    if (smoothed[i].v > 0.4) {
+      minX = Math.min(minX, smoothed[i].x); maxX = Math.max(maxX, smoothed[i].x);
+      minY = Math.min(minY, smoothed[i].y); maxY = Math.max(maxY, smoothed[i].y);
     }
   }
   const padX = (maxX - minX) * 0.15, padY = (maxY - minY) * 0.15;
-  const bbox = {
+  let bbox = {
     x: Math.max(minX - padX, 0), y: Math.max(minY - padY, 0),
     w: Math.min(maxX + padX, 1) - Math.max(minX - padX, 0),
     h: Math.min(maxY + padY, 1) - Math.max(minY - padY, 0),
   };
-
-  // EMA-smoothed landmarks for steady skeleton
-  let smoothed = lm.map(p => ({ x: p.x, y: p.y, v: vis(0) }));
-  if (prev && prev.landmarks && prev.landmarks.length === lm.length) {
-    smoothed = lm.map((p, i) => {
-      const prevP = prev.landmarks[i] || p;
-      return {
-        x: 0.55 * p.x + 0.45 * prevP.x,
-        y: 0.55 * p.y + 0.45 * prevP.y,
-        v: 0.7 * vis(i) + 0.3 * (prevP.v ?? vis(i)),
-      };
-    });
+  if (prev && prev.bbox) {
+    bbox = {
+      x: 0.8 * prev.bbox.x + 0.2 * bbox.x,
+      y: 0.8 * prev.bbox.y + 0.2 * bbox.y,
+      w: 0.8 * prev.bbox.w + 0.2 * bbox.w,
+      h: 0.8 * prev.bbox.h + 0.2 * bbox.h,
+    };
   }
 
   return { present: true, posture, angle, centre, bbox, landmarks: smoothed, motion };
@@ -577,10 +585,15 @@ class CameraFeed {
     this.posture = body.posture;
     this.bodyAngle = body.angle;
 
-    const moving = body.motion > 0.004;
+    // hysteresis: rising above 0.006 = moving; must settle below 0.003 to
+    // count as still — a single jitter spike can no longer reset the timer
+    const wasMoving = this._moving || false;
+    const moving = body.motion > (wasMoving ? 0.003 : 0.006);
+    this._moving = moving;
     if (!moving) {
       if (this.stillSince === null) this.stillSince = now;
-    } else {
+    } else if (body.motion > 0.006) {
+      // genuinely moving — reset. (0.003–0.006 band: keep the timer running)
       this.stillSince = null;
     }
     const stillFor = this.stillSince ? (now - this.stillSince) / 1000 : 0;
