@@ -1,8 +1,10 @@
-/* TuAI Watch — browser edition.
+/* TuAI Watch — browser edition (multi-camera).
  * Port of the Python alert engine: body tracking (MediaPipe Pose JS),
- * stillness monitor with rest zones, consciousness test, Telegram alerts.
+ * per-camera stillness monitors with rest zones, consciousness tests,
+ * Telegram alerts. Multiple camera feeds render as a grid, each with its
+ * own independent AI pipeline and labeled alerts.
  * Everything runs on-device in this browser. No server, no uploads
- * (except one alert snapshot, sent only to your own Telegram chat).
+ * (except alert snapshots, sent only to your own Telegram chat).
  */
 
 // ── configuration (persisted in localStorage) ──────────────────────────────
@@ -15,101 +17,47 @@ const DEFAULTS = {
   testDuration: 12,
   sceneInterval: 60,
   useSiren: true,
-  restZones: [],
-  sourceMode: "webcam",
-  relayUrl: "",   // [{name, x, y, w, h}] normalised 0..1
+  restZones: [],      // global: normalised 0..1 rectangles applied per camera
+  cameras: [],        // [{name, mode, deviceId, relayUrl}]
 };
 function loadCfg() {
-  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CFG_KEY) || "{}") }; }
-  catch { return { ...DEFAULTS }; }
+  try {
+    const cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CFG_KEY) || "{}") };
+    if (!cfg.cameras || !cfg.cameras.length) {
+      cfg.cameras = [{
+        name: "Camera 1", mode: "webcam", deviceId: "", relayUrl: "",
+      }];
+    }
+    return cfg;
+  } catch {
+    return { ...DEFAULTS, cameras: [{ name: "Camera 1", mode: "webcam", deviceId: "", relayUrl: "" }] };
+  }
 }
 function saveCfg(cfg) { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); }
 let CFG = loadCfg();
 
-// ── state ───────────────────────────────────────────────────────────────────
-const S = {
-  running: false,
-  state: "IDLE",
-  posture: "NO_BODY",
-  bodyAngle: null,
-  people: 0,
-  fps: 0,
-  // stillness tracking
-  stillSince: null,
-  inRestZone: false,
-  // motion baseline
-  prevLandmarks: null,
-  baselineMotion: 0,
-  motionLevel: 0,
-  // distress/posture-hold
-  abnormalSince: null,
-  // consciousness test
-  testStarted: null,
-  testReason: "",
-  reactionFrames: 0,
-  // alerting
-  lastAlertAt: 0,
-  alerted: false,
-  // scene checker
-  lastSceneCheck: 0,
-  sceneVerdict: null,
-  // session
-  sessionStart: null,
-  fpsFrames: 0,
-  fpsWindow: performance.now(),
-  lastPose: 0,
-  lastDom: 0,
-  restZoneCandidates: null,
-};
+// ── shared state ────────────────────────────────────────────────────────────
+     // CameraFeed instances
+let globalRunning = false;
 
 const STATE_LABELS = {
-  IDLE: "Idle — no one in view",
-  WATCHING: "Watching — all normal",
-  SLEEPING: "Sleeping — resting in rest zone",
-  SUSPICIOUS: "Suspicious — abnormal stillness/posture",
-  TESTING: "Consciousness test — checking for a response…",
-  ALERTED: "FAMILY ALERTED — no response detected",
+  IDLE: "Idle", WATCHING: "Watching", SLEEPING: "Sleeping",
+  SUSPICIOUS: "Suspicious", TESTING: "Consciousness test",
+  ALERTED: "FAMILY ALERTED",
 };
 const STATE_COLORS = {
   IDLE: "#8a8a8a", WATCHING: "#3fb950", SLEEPING: "#58a6ff",
   SUSPICIOUS: "#d29922", TESTING: "#f0883e", ALERTED: "#f85149",
 };
+const POSTURE_COLORS = { UPRIGHT: "#3fb950", BENT: "#f0883e", LYING: "#f85149" };
 
-// ── DOM handles ─────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
 
-// ── unified camera source ───────────────────────────────────────────────────
-// "webcam"  → getUserMedia into <video>
-// "cctv"    → MJPEG <img> from rtsp_relay (drawn to canvas each frame)
-// "phone"   → getUserMedia with the phone/virtual-camera device
-const SOURCE = { mode: "webcam", relayUrl: "", stream: null, imgReady: false };
-const srcCanvas = document.createElement("canvas");
-const srcCtx = srcCanvas.getContext("2d");
-
-function captureSourceFrame() {
-  if (SOURCE.mode === "cctv") {
-    const img = relayImg;
-    if (!img.complete || img.naturalWidth === 0) return null;
-    srcCanvas.width = img.naturalWidth;
-    srcCanvas.height = img.naturalHeight;
-    srcCtx.drawImage(img, 0, 0);
-    return srcCanvas;
-  }
-  if (video.readyState >= 2) {
-    srcCanvas.width = video.videoWidth;
-    srcCanvas.height = video.videoHeight;
-    srcCtx.drawImage(video, 0, 0);
-    return srcCanvas;
-  }
-  return null;
-}
-const video = $("video"), hud = $("hudCanvas"), hudCtx = hud.getContext("2d");
-
-// ── MediaPipe Pose (runs fully in-browser) ─────────────────────────────────
-let poseResults = null;
+// ── MediaPipe Pose (shared across feeds, multi-person) ──────────────────────
 let poseLandmarker = null;
 
 async function initPose() {
+  if (poseLandmarker) return true;
   try {
     const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14");
     const files = await vision.FilesetResolver.forVisionTasks(
@@ -120,7 +68,7 @@ async function initPose() {
         delegate: "GPU",
       },
       runningMode: "VIDEO",
-      numPoses: 1,
+      numPoses: 4,
       minPoseDetectionConfidence: 0.7,
       minPosePresenceConfidence: 0.7,
     });
@@ -131,22 +79,15 @@ async function initPose() {
   }
 }
 
-// ── posture + motion analysis ───────────────────────────────────────────────
+// ── posture analysis (per-person, nearest-centroid identity) ────────────────
 const L_SHOULDER = 11, R_SHOULDER = 12, L_HIP = 23, R_HIP = 24;
 
-function analyseBody(landmarks, ts) {
-  if (!landmarks || landmarks.length === 0) {
-    S.people = 0;
-    return { present: false };
-  }
-  S.people = landmarks.length;
-  const lm = landmarks[0];
+function analyseBody(lm, prev) {
+  if (!lm || lm.length === 0) return null;
   const vis = i => (lm[i] && lm[i].visibility !== undefined ? lm[i].visibility : 1);
 
-  // torso gate: >=3 of 4 torso landmarks visible
   const torsoIdx = [L_SHOULDER, R_SHOULDER, L_HIP, R_HIP];
-  const torsoVis = torsoIdx.map(vis);
-  if (torsoVis.filter(v => v > 0.5).length < 3) return { present: false };
+  if (torsoIdx.map(vis).filter(v => v > 0.5).length < 3) return null;
 
   const sh = { x: (lm[L_SHOULDER].x + lm[R_SHOULDER].x) / 2,
                y: (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 };
@@ -154,64 +95,40 @@ function analyseBody(landmarks, ts) {
                y: (lm[L_HIP].y + lm[R_HIP].y) / 2 };
   const torsoLen = Math.hypot(sh.x - hp.x, sh.y - hp.y);
   const torsoW = Math.abs(lm[L_SHOULDER].x - lm[R_SHOULDER].x);
-  if (torsoLen < 0.02 || torsoLen / Math.max(torsoW, 1e-3) < 0.4) return { present: false };
+  if (torsoLen < 0.02 || torsoLen / Math.max(torsoW, 1e-3) < 0.4) return null;
 
-  // torso angle from vertical
   const dx = sh.x - hp.x, dy = sh.y - hp.y;
   const len = Math.hypot(dx, dy);
   let angle = len > 1e-3 ? Math.acos(Math.max(-1, Math.min(1, -dy / len))) * 180 / Math.PI : null;
-  // angle stability: EMA + jump rejection. A real posture change takes
-  // multiple frames; a 0->175 jump in one frame is landmark noise (partial
-  // torso visibility), not motion. Without this the alert fires on garbage.
-  if (angle !== null) {
-    if (S.smoothedAngle === null || S.smoothedAngle === undefined) {
-      S.smoothedAngle = angle;
-    } else if (Math.abs(angle - S.smoothedAngle) > 45) {
-      angle = S.smoothedAngle;  // impossible jump: keep previous
-    } else {
-      S.smoothedAngle = 0.7 * S.smoothedAngle + 0.3 * angle;
-      angle = S.smoothedAngle;
-    }
+  // angle stability: EMA + jump rejection per tracked person
+  if (angle !== null && prev && prev.angle !== null && prev.angle !== undefined) {
+    if (Math.abs(angle - prev.angle) > 45) angle = prev.angle;
+    else angle = 0.7 * prev.angle + 0.3 * angle;
   }
   let posture = "UPRIGHT";
   if (angle !== null && angle >= 60) posture = "LYING";
   else if (angle !== null && angle >= 30) posture = "BENT";
 
-  // centre + motion (landmark-based: immune to camera shake)
-  const centre = { x: 1 - (sh.x + hp.x) / 2, y: (sh.y + hp.y) / 2 };
+  const centre = { x: (sh.x + hp.x) / 2, y: (sh.y + hp.y) / 2 };
+
+  // motion from landmarks (shake-immune)
   let motion = 0;
-  if (S.prevLandmarks) {
+  if (prev && prev.landmarks) {
     let sum = 0, n = 0;
-    for (let i = 0; i < Math.min(lm.length, S.prevLandmarks.length); i++) {
+    for (let i = 0; i < Math.min(lm.length, prev.landmarks.length); i++) {
       if (vis(i) > 0.5) {
-        sum += Math.hypot(lm[i].x - S.prevLandmarks[i].x, lm[i].y - S.prevLandmarks[i].y);
+        sum += Math.hypot(lm[i].x - prev.landmarks[i].x,
+                          lm[i].y - prev.landmarks[i].y);
         n++;
       }
     }
     motion = n ? sum / n : 0;
   }
-  S.prevLandmarks = lm.map(p => ({ x: p.x, y: p.y }));
-  // EMA smoothing: kills left/right identity flicker and jitter. The raw
-  // detection is unstable frame-to-frame; a 0.55 blend keeps responsiveness
-  // while making the skeleton steady.
-  const alpha = 0.55;
-  if (!S.smoothed || S.smoothed.length !== lm.length) {
-    S.smoothed = lm.map(p => ({ x: p.x, y: p.y, v: 0 }));
-  }
-  for (let i = 0; i < lm.length; i++) {
-    const sm = S.smoothed[i];
-    sm.x = alpha * lm[i].x + (1 - alpha) * sm.x;
-    sm.y = alpha * lm[i].y + (1 - alpha) * sm.y;
-    sm.v = sm.v ? 0.7 * vis(i) + 0.3 * sm.v : vis(i);  // smoothed visibility
-  }
-  S.rawLandmarks = S.smoothed;
-  S.baselineMotion = 0.9 * S.baselineMotion + 0.1 * motion;
 
-  // full-body bbox from visible landmarks (mirrors Python: min/max + pad)
+  // full-body bbox (mirrored for display)
   let minX = 1, minY = 1, maxX = 0, maxY = 0;
   for (let i = 0; i < lm.length; i++) {
     if (vis(i) > 0.4) {
-      // video is CSS-mirrored (scaleX(-1)): flip x for display coordinates
       const xDisp = 1 - lm[i].x;
       minX = Math.min(minX, xDisp); maxX = Math.max(maxX, xDisp);
       minY = Math.min(minY, lm[i].y); maxY = Math.max(maxY, lm[i].y);
@@ -223,7 +140,21 @@ function analyseBody(landmarks, ts) {
     w: Math.min(maxX + padX, 1) - Math.max(minX - padX, 0),
     h: Math.min(maxY + padY, 1) - Math.max(minY - padY, 0),
   };
-  return { present: true, posture, angle, centre, motion, bbox };
+
+  // EMA-smoothed landmarks for steady skeleton
+  let smoothed = lm.map(p => ({ x: p.x, y: p.y, v: vis(0) }));
+  if (prev && prev.landmarks && prev.landmarks.length === lm.length) {
+    smoothed = lm.map((p, i) => {
+      const prevP = prev.landmarks[i] || p;
+      return {
+        x: 0.55 * p.x + 0.45 * prevP.x,
+        y: 0.55 * p.y + 0.45 * prevP.y,
+        v: 0.7 * vis(i) + 0.3 * (prevP.v ?? vis(i)),
+      };
+    });
+  }
+
+  return { present: true, posture, angle, centre, bbox, landmarks: smoothed, motion };
 }
 
 // ── rest zones ──────────────────────────────────────────────────────────────
@@ -233,13 +164,12 @@ function inRestZone(centre) {
             centre.y >= z.y && centre.y <= z.y + z.h);
 }
 
-// ── night check ─────────────────────────────────────────────────────────────
 function isNight() {
   const h = new Date().getHours();
   return h >= 22 || h < 7;
 }
 
-// ── Telegram alerts ─────────────────────────────────────────────────────────
+// ── Telegram alerts (per-camera labeled) ────────────────────────────────────
 async function sendTelegram(text, jpegBlob) {
   const token = CFG.botToken.trim();
   const chats = CFG.chatIds.map(s => s.trim()).filter(Boolean);
@@ -268,7 +198,7 @@ async function sendTelegram(text, jpegBlob) {
   return ok;
 }
 
-function alertText(reason, verdict) {
+function alertText(camName, reason, verdict) {
   const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const svf = verdict && verdict.sleep_vs_faint ? verdict.sleep_vs_faint : "unclear";
   const judge = {
@@ -277,14 +207,14 @@ function alertText(reason, verdict) {
     unclear: "The AI could not rule sleep in or out.",
   }[svf] || "The AI could not rule sleep in or out.";
   return (
-    `🚨 NO RESPONSE TO CHECK\n${now}\n\n${reason}\n` +
+    `🚨 [${camName}] NO RESPONSE TO CHECK\n${now}\n\n${reason}\n` +
     `Siren/alarm ran for ${CFG.testDuration}s — no reaction detected.\n` +
     `${judge}\n\nPlease call her now, or check on her in person.`
   );
 }
 
 // ── history log ─────────────────────────────────────────────────────────────
-function logEvent(kind, detail) {
+function logEvent(kind, camName, detail) {
   const ul = $("history");
   const empty = ul.querySelector(".empty");
   if (empty) empty.remove();
@@ -293,12 +223,12 @@ function logEvent(kind, detail) {
                : kind === "resolved" || kind === "checked" ? "ok"
                : kind === "suppressed" ? "warn" : "";
   const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  li.textContent = `${time} — ${kind}: ${detail}`;
+  li.textContent = `[${camName}] ${time} — ${kind}: ${detail}`;
   ul.prepend(li);
-  while (ul.children.length > 30) ul.lastChild.remove();
+  while (ul.children.length > 40) ul.lastChild.remove();
 }
 
-// ── alarm sound (device beep via WebAudio) ──────────────────────────────────
+// ── alarm sound ─────────────────────────────────────────────────────────────
 let audioCtx = null;
 function alarmBeep(times = 2) {
   if (!CFG.useSiren) return;
@@ -317,220 +247,492 @@ function alarmBeep(times = 2) {
   } catch (e) { console.error("beep:", e); }
 }
 
-// ── snapshot for alert ──────────────────────────────────────────────────────
-function snapshotBlob() {
-  return new Promise(resolve => {
-    const c = document.createElement("canvas");
-    c.width = video.videoWidth || 640;
-    c.height = video.videoHeight || 480;
-    c.getContext("2d").drawImage(video, 0, 0);
-    c.toBlob(b => resolve(b), "image/jpeg", 0.85);
-  });
+// ── skeleton drawing ────────────────────────────────────────────────────────
+const POSE_EDGES = [
+  [11,12],[11,13],[13,15],[12,14],[14,16],
+  [11,23],[12,24],[23,24],
+  [23,25],[25,27],[24,26],[26,28],
+  [27,29],[29,31],[28,30],[30,32],
+  [0,11],[0,12],
+];
+
+function drawSkeleton(ctx, landmarks, w, h, color) {
+  const px = i => (1 - landmarks[i].x) * w;
+  const py = i => landmarks[i].y * h;
+  const visOf = i => (landmarks[i] && landmarks[i].v !== undefined
+                      ? landmarks[i].v : (landmarks[i]?.visibility ?? 1));
+  ctx.lineCap = "round";
+  for (const [a, b] of POSE_EDGES) {
+    if (!landmarks[a] || !landmarks[b]) continue;
+    const conf = Math.min(visOf(a), visOf(b));
+    if (conf < 0.45) continue;
+    ctx.globalAlpha = Math.min(conf, 1);
+    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b));
+    ctx.stroke();
+  }
+  for (let i = 0; i < landmarks.length; i++) {
+    const v = visOf(i);
+    if (v < 0.45) continue;
+    ctx.globalAlpha = Math.min(v, 1);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px(i), py(i), 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 }
 
-// ── the alert engine (ported from tuai/engine.py) ───────────────────────────
-function setState(state, detail = "") {
-  S.state = state;
-  const color = STATE_COLORS[state];
-  $("stateDot").style.color = color;
-  const banner = $("stateBanner");
-  banner.textContent = STATE_LABELS[state] + (detail ? ` — ${detail}` : "");
-  banner.style.color = color;
-  $("connPill").textContent = `● ${state}`;
-  $("connPill").style.color = color;
-}
-
-function clearAlert(reason) {
-  S.alerted = false;
-  setState("WATCHING", reason);
-  logEvent("resolved", reason);
-}
-
-async function escalate(reason, verdict) {
-  if (S.alerted) return;
-  S.state = "ALERTED";
-  S.alerted = true;
-  setState("ALERTED", reason);
-  logEvent("family_alert", reason);
-  alarmBeep(3);
-  const cooldownPassed = Date.now() - S.lastAlertAt > 300000;
-  if (cooldownPassed) {
-    S.lastAlertAt = Date.now();
-    const blob = await snapshotBlob();
-    const ok = await sendTelegram(alertText(reason, verdict), blob);
-    logEvent(ok ? "notified" : "notify_failed",
-             ok ? "Telegram alert with snapshot delivered." : "Telegram not configured/failed — alert logged locally only.");
-  }
-}
-
-// ── consciousness test ──────────────────────────────────────────────────────
-function beginTest(reason, verdict) {
-  S.state = "TESTING";
-  S.testStarted = performance.now();
-  S.testReason = reason;
-  S.reactionFrames = 0;
-  setState("TESTING", reason);
-  logEvent("check_started", reason);
-  alarmBeep(2);
-}
-
-function runTest(motion, now) {
-  const elapsed = (performance.now() - S.testStarted) / 1000;
-  // a real reaction holds across >=3 consecutive motion frames
-  const threshold = 0.004;
-  if (motion !== null && motion >= threshold) S.reactionFrames++;
-  else S.reactionFrames = 0;
-
-  if (S.reactionFrames >= 3 && elapsed >= 2) {
-    S.testStarted = null;
-    clearAlert("She responded to the check — all clear.");
-    return;
-  }
-  if (elapsed >= CFG.testDuration) {
-    S.testStarted = null;
-    escalate(S.testReason, S.sceneVerdict);
-  }
-}
-
-// ── the per-frame engine tick ───────────────────────────────────────────────
-async function engineTick(ts, landmarks) {
-  const body = analyseBody(landmarks, ts);
-  const now = performance.now();
-  const night = isNight();
-
-  if (!body.present) {
-    S.stillSince = null;
-    S.abnormalSince = null;
-    S.prevLandmarks = null;
-    S.smoothedAngle = null;
-    if (S.state === "TESTING") { runTest(null, now); return; }
-    if (S.state !== "ALERTED") setState("IDLE");
-    return;
+// ── CameraFeed: one per-camera pipeline ─────────────────────────────────────
+class CameraFeed {
+  constructor(cfgCamera, index) {
+    this.name = cfgCamera.name;
+    this.cfgCamera = cfgCamera;
+    this.index = index;
+    this.mode = cfgCamera.mode;
+    this.relayUrl = cfgCamera.relayUrl || "";
+    this.deviceId = cfgCamera.deviceId || "";
+    this.video = null; this.relayImg = null;
+    this.hud = null; this.hudCtx = null;
+    this.tile = null;
+    this.running = false;
+    this.state = "IDLE"; this.stateDetail = "";
+    this.posture = "NO_BODY"; this.bodyAngle = null;
+    this.bodies = []; this.bodyStates = [];
+    this.people = 0;
+    this.fps = 0; this.fpsFrames = 0; this.fpsWindow = performance.now();
+    this.lastPose = 0; this.lastDom = 0;
+    this.stillSince = null; this._stillWasInRest = false; this.inRestZone = false;
+    this.abnormalSince = null;
+    this.testStarted = null; this.testReason = ""; this.reactionFrames = 0;
+    this.alerted = false; this.lastAlertAt = 0;
+    this.lastSceneCheck = 0; this.sceneVerdict = null;
+    this.sessionStart = null;
   }
 
-  S.posture = body.posture;
-  S.bodyAngle = body.angle;
-  S.motionLevel = body.motion;
-  S.inRestZone = inRestZone(body.centre);
-
-  // stillness accumulation (landmark-motion: shake-immune)
-  const moving = body.motion > 0.004;
-  if (!moving) {
-    if (S.stillSince === null || S.inRestZone !== S._stillWasInRest) S.stillSince = now;
-    S._stillWasInRest = S.inRestZone;
-  } else {
-    S.stillSince = null;
+  mount(parent) {
+    const tile = document.createElement("div");
+    tile.className = "cam-tile";
+    tile.innerHTML = `
+      <div class="cam-head">
+        <span class="cam-name">${this.name}</span>
+        <span class="badge" id="badge-${this.index}">● OFFLINE</span>
+        <button class="cam-remove" data-idx="${this.index}" title="Remove">✕</button>
+      </div>
+      <div class="cam-media">
+        <video class="cam-video" autoplay muted playsinline style="display:none"></video>
+        <img class="cam-relay" alt="" style="display:none">
+        <canvas class="cam-hud"></canvas>
+      </div>
+      <div class="cam-foot">
+        <span class="cam-state">IDLE</span>
+        <span class="cam-info">—</span>
+      </div>`;
+    parent.appendChild(tile);
+    this.tile = tile;
+    this.video = tile.querySelector(".cam-video");
+    this.relayImg = tile.querySelector(".cam-relay");
+    this.hud = tile.querySelector(".cam-hud");
+    this.hudCtx = this.hud.getContext("2d");
+    tile.querySelector(".cam-remove").addEventListener("click", () => removeFeed(this.index));
+    return this;
   }
-  const stillFor = S.stillSince ? (now - S.stillSince) / 1000 : 0;
-  const threshold = night ? CFG.nightSeconds : CFG.stillSeconds;
 
-  // abnormal posture hold: LYING/BENT outside rest zone must be SUSTAINED
-  // (>= 5s of stable angle) — single noisy frames no longer trigger
-  const abnormal = body.posture === "LYING" || body.posture === "BENT";
-  if (abnormal && !S.inRestZone) {
-    if (S.abnormalSince === null) S.abnormalSince = now;
-  } else {
-    S.abnormalSince = null;
+  unmount() {
+    this.stopSources();
+    if (this.tile) this.tile.remove();
+    this.tile = null;
   }
-  const bentFor = S.abnormalSince ? (now - S.abnormalSince) / 1000 : 0;
 
-  // stillness alert?
-  const stillAlert = !S.inRestZone && !moving && stillFor >= threshold;
+  stopSources() {
+    if (this.video && this.video.srcObject)
+      this.video.srcObject.getTracks().forEach(t => t.stop());
+    this.video.srcObject = null;
+    this.relayImg.src = "";
+  }
 
-  // TuAI scene verdict (periodic)
-  const verdict = S.sceneVerdict;
-
-  if (S.state === "ALERTED") {
-    if (body.posture === "UPRIGHT" && body.motion > 0.004) {
-      clearAlert("Person is upright and moving again.");
+  async start() {
+    if (this.mode === "cctv") {
+      if (!this.relayUrl) {
+        this.setState("IDLE", "Enter the relay URL first (Configuration → Camera Sources).");
+        logEvent("error", this.name, "No relay URL configured.");
+        return false;
+      }
+      this.relayImg.src = this.relayUrl + "/stream?t=" + Date.now();
+      this.video.style.display = "none";
+      this.relayImg.style.display = "block";
+    } else {
+      const constraints = this.deviceId
+        ? { deviceId: { exact: this.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        : { facingMode: this.mode === "phone" ? "environment" : "user",
+            width: { ideal: 1280 }, height: { ideal: 720 } };
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          video: constraints, audio: false,
+        });
+      } catch (err) {
+        this.setState("IDLE", "Camera denied: " + err.message);
+        logEvent("error", this.name, "getUserMedia failed: " + err.message);
+        return false;
+      }
+      this.video.srcObject = this.stream;
+      await this.video.play();
+      this.relayImg.style.display = "none";
+      this.video.style.display = "block";
     }
-    return;
+    this.running = true;
+    this.sessionStart = Date.now();
+    return true;
   }
 
-  if (S.state === "TESTING") { runTest(body.motion, now); return; }
-
-  // ── build-up detection ──
-  let suspicious = false, reason = "";
-  if (stillAlert) {
-    suspicious = true;
-    reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s outside any rest zone`;
-  } else if (body.posture === "LYING" && !S.inRestZone && bentFor >= 5) {
-    suspicious = true;
-    reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°) outside any rest zone`;
-  } else if (body.posture === "BENT" && !S.inRestZone && bentFor >= 15) {
-    suspicious = true;
-    reason = `Slumped posture held ${Math.round(bentFor)}s outside any rest zone`;
+  stop() {
+    this.running = false;
+    this.stopSources();
+    if (this.hud) this.hudCtx.clearRect(0, 0, this.hud.width, this.hud.height);
+    this.setState("IDLE");
   }
 
-  // TuAI scene check arbitration
-  if (verdict && Date.now() - S.lastSceneCheck < 35000) {
-    if (verdict.state === "SLEEPING" && body.posture === "LYING") {
-      setState("SLEEPING", `AI scene check: ${verdict.scene} — recognised as rest`);
+  captureFrame() {
+    const src = this.mode === "cctv" ? this.relayImg : this.video;
+    if (this.mode === "cctv") {
+      if (!this.relayImg.complete || this.relayImg.naturalWidth === 0) return null;
+    } else if (this.video.readyState < 2) return null;
+    const c = document.createElement("canvas");
+    c.width = src.naturalWidth || src.videoWidth || 640;
+    c.height = src.naturalHeight || src.videoHeight || 480;
+    c.getContext("2d").drawImage(src, 0, 0);
+    return c;
+  }
+
+  snapshotBlob() {
+    return new Promise(resolve => {
+      const src = this.mode === "cctv" ? this.relayImg : this.video;
+      const c = document.createElement("canvas");
+      c.width = src.naturalWidth || src.videoWidth || 640;
+      c.height = src.naturalHeight || src.videoHeight || 480;
+      c.getContext("2d").drawImage(src, 0, 0);
+      c.toBlob(b => resolve(b), "image/jpeg", 0.85);
+    });
+  }
+
+  setState(state, detail = "") {
+    this.state = state;
+    this.stateDetail = detail;
+    const color = STATE_COLORS[state];
+    const badge = this.tile.querySelector(".badge");
+    badge.textContent = `● ${state}`;
+    badge.style.color = color;
+  }
+
+  // ── per-camera engine tick (ported from engine.py) ──
+  engineTick(body, now) {
+    const night = isNight();
+    const camName = this.name;
+
+    if (!body || !body.present) {
+      this.stillSince = null;
+      this.abnormalSince = null;
+      if (this.state === "TESTING") { this.runTest(null, now); return; }
+      if (this.state !== "ALERTED") this.setState("IDLE");
       return;
     }
-    if (verdict.state === "EMERGENCY") {
-      if (body.motion > 0.004) {
-        setState("WATCHING", `AI saw something concerning (${verdict.scene}) but the person is moving — conscious`);
+
+    this.posture = body.posture;
+    this.bodyAngle = body.angle;
+    this.inRestZone = inRestZone(body.centre);
+
+    const moving = body.motion > 0.004;
+    if (!moving) {
+      if (this.stillSince === null || this.inRestZone !== this._stillWasInRest)
+        this.stillSince = now;
+      this._stillWasInRest = this.inRestZone;
+    } else {
+      this.stillSince = null;
+    }
+    const stillFor = this.stillSince ? (now - this.stillSince) / 1000 : 0;
+    const threshold = night ? CFG.nightSeconds : CFG.stillSeconds;
+
+    const abnormal = body.posture === "LYING" || body.posture === "BENT";
+    if (abnormal && !this.inRestZone) {
+      if (this.abnormalSince === null) this.abnormalSince = now;
+    } else {
+      this.abnormalSince = null;
+    }
+    const bentFor = this.abnormalSince ? (now - this.abnormalSince) / 1000 : 0;
+    const stillAlert = !this.inRestZone && !moving && stillFor >= threshold;
+    const verdict = this.sceneVerdict;
+
+    if (this.state === "ALERTED") {
+      if (body.posture === "UPRIGHT" && body.motion > 0.004) {
+        this.alerted = false;
+        this.setState("WATCHING", "Person upright and moving again.");
+        logEvent("resolved", camName, "Person is upright and moving again.");
+      }
+      return;
+    }
+
+    if (this.state === "TESTING") { this.runTest(body.motion, now); return; }
+
+    let suspicious = false, reason = "";
+    if (stillAlert) {
+      suspicious = true;
+      reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s outside any rest zone`;
+    } else if (body.posture === "LYING" && !this.inRestZone && bentFor >= 5) {
+      suspicious = true;
+      reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°) outside any rest zone`;
+    } else if (body.posture === "BENT" && !this.inRestZone && bentFor >= 15) {
+      suspicious = true;
+      reason = `Slumped posture held ${Math.round(bentFor)}s outside any rest zone`;
+    }
+
+    if (verdict && Date.now() - this.lastSceneCheck < 35000) {
+      if (verdict.state === "SLEEPING" && body.posture === "LYING") {
+        this.setState("SLEEPING", `AI scene check: ${verdict.scene} — recognised as rest`);
         return;
       }
-      suspicious = true;
-      reason = `AI scene check: ${verdict.scene} — ${verdict.reason}`;
+      if (verdict.state === "EMERGENCY") {
+        if (body.motion > 0.004) {
+          this.setState("WATCHING", `AI saw something concerning (${verdict.scene}) but the person is moving — conscious`);
+          return;
+        }
+        suspicious = true;
+        reason = `AI scene check: ${verdict.scene} — ${verdict.reason}`;
+      }
+    }
+
+    if (suspicious) { this.beginTest(reason, verdict); return; }
+
+    if (this.inRestZone && !moving && body.posture !== "LYING") {
+      this.setState("SLEEPING", "Resting in a marked zone");
+    } else {
+      this.setState("WATCHING", moving ? "" :
+        `Still for ${Math.floor(stillFor)}s` + (this.inRestZone ? " (rest zone)" : ""));
     }
   }
 
-  if (suspicious) { beginTest(reason, verdict); return; }
-
-  // normal states
-  if (S.inRestZone && !moving && body.posture !== "LYING") {
-    setState("SLEEPING", "Resting in a marked zone");
-  } else {
-    setState("WATCHING", moving ? "" : `Still for ${Math.floor(stillFor)}s` +
-              (S.inRestZone ? " (rest zone)" : ""));
+  beginTest(reason, verdict) {
+    this.state = "TESTING";
+    this.testStarted = performance.now();
+    this.testReason = reason;
+    this.reactionFrames = 0;
+    this.setState("TESTING", reason);
+    logEvent("check_started", this.name, reason);
+    alarmBeep(2);
   }
-}
 
-// ── TuAI scene checker (periodic VLM) ───────────────────────────────────────
-async function sceneCheck() {
-  if (!S.running) return;
-  const alertedStates = ["TESTING", "ALERTED", "SUSPICIOUS"];
-  const idle = S.state === "WATCHING" || S.state === "SLEEPING" || S.state === "IDLE";
-  const sinceLast = (Date.now() - S.lastSceneCheck) / 1000;
-  const due = alertedStates.length && S.state !== "IDLE"
-    ? sinceLast >= 2 : sinceLast >= CFG.sceneInterval;
-  if (!due) return;
+  runTest(motion, now) {
+    const elapsed = (performance.now() - this.testStarted) / 1000;
+    if (motion !== null && motion >= 0.004) this.reactionFrames++;
+    else this.reactionFrames = 0;
 
-  const c = document.createElement("canvas");
-  c.width = 640; c.height = Math.round(640 * (video.videoHeight / video.videoWidth || 0.75));
-  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
-  const b64 = c.toDataURL("image/jpeg", 0.7).split(",")[1];
-  S.lastSceneCheck = Date.now();
+    if (this.reactionFrames >= 3 && elapsed >= 2) {
+      this.testStarted = null;
+      this.alerted = false;
+      this.setState("WATCHING", "Responded to the check — all clear.");
+      logEvent("checked", this.name, "Responded to the check — all clear.");
+      return;
+    }
+    if (elapsed >= CFG.testDuration) {
+      this.testStarted = null;
+      this.escalate(this.testReason, this.sceneVerdict);
+    }
+  }
 
-  try {
-    // 1) hosted proxy first (key hidden server-side) — when this page is
-    //    deployed with a serverless backend, /api/scene needs no key from you.
-    let data = null;
+  async escalate(reason, verdict) {
+    if (this.alerted) return;
+    this.state = "ALERTED";
+    this.alerted = true;
+    this.setState("ALERTED", reason);
+    logEvent("family_alert", this.name, reason);
+    alarmBeep(3);
+    if (Date.now() - this.lastAlertAt > 300000) {
+      this.lastAlertAt = Date.now();
+      const blob = this.snapshotBlob();
+      const ok = await sendTelegram(alertText(this.name, reason, verdict), blob);
+      logEvent(ok ? "notified" : "notify_failed", this.name,
+               ok ? "Telegram alert with snapshot delivered."
+                  : "Telegram not configured/failed — logged locally.");
+    }
+  }
+
+  async sceneCheckTick() {
+    if (!this.running) return;
+    const urgent = ["TESTING", "ALERTED", "SUSPICIOUS"].includes(this.state);
+    const sinceLast = (Date.now() - this.lastSceneCheck) / 1000;
+    const due = urgent ? sinceLast >= 2 : sinceLast >= CFG.sceneInterval;
+    if (!due) return;
+
+    const src = this.mode === "cctv" ? this.relayImg : this.video;
+    const sw = src.naturalWidth || src.videoWidth;
+    const sh = src.naturalHeight || src.videoHeight;
+    if (!sw || !sh) return;
+    const c = document.createElement("canvas");
+    c.width = 640;
+    c.height = Math.round(640 * (sh / sw));
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    const b64 = c.toDataURL("image/jpeg", 0.7).split(",")[1];
+    this.lastSceneCheck = Date.now();
+
     try {
-      const res = await fetch("/api/scene", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image: b64, policy: SYSTEM_POLICY }),
-      });
-      if (res.ok) data = await res.json();
-    } catch (e) { /* no proxy on this deployment */ }
+      let data = null;
+      try {
+        const res = await fetch("/api/scene", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: b64 }),
+        });
+        if (res.ok) data = await res.json();
+      } catch (e) { /* no proxy deployment */ }
 
-    if (!data) return;
-    const m = data.choices[0].message.content.match(/\{.*\}/s);
-    if (!m) return;
-    const v = JSON.parse(m[0]);
-    if (["OK", "SLEEPING", "SUSPICIOUS", "EMERGENCY"].includes(v.state)) {
-      S.sceneVerdict = v;
-      $("tileAI").textContent = v.state;
-      $("tileAI").style.color = v.state === "OK" ? "var(--good)"
-        : v.state === "EMERGENCY" ? "var(--bad)" : "var(--warn)";
+      if (!data && CFG.ilmuKey.trim()) {
+        const res = await fetch("https://api.ilmu.ai/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json",
+                     "Authorization": `Bearer ${CFG.ilmuKey.trim()}` },
+          body: JSON.stringify({
+            model: "ilmu-vision-v1.3",
+            max_tokens: 160, temperature: 0.1,
+            messages: [
+              { role: "system", content: SYSTEM_POLICY },
+              { role: "user", content: [
+                { type: "text", text: SCENE_PROMPT },
+                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } },
+              ]},
+            ],
+          }),
+        });
+        if (res.ok) {
+          const d = await res.json();
+          const m = d.choices?.[0]?.message?.content?.match(/\{.*\}/s);
+          if (m) data = JSON.parse(m[0]);
+        }
+      }
+
+      if (data && ["OK", "SLEEPING", "SUSPICIOUS", "EMERGENCY"].includes(data.state)) {
+        this.sceneVerdict = data;
+        this.stateDetail = `AI: ${data.scene}`;
+      }
+    } catch (e) { console.error("scene:", e); }
+  }
+
+  // ── per-frame tick: pose analysis (multi-person) + engine + draw ──
+  tick(now) {
+    if (!this.running) return;
+
+    this.fpsFrames++;
+    if (now - this.fpsWindow >= 1000) {
+      this.fps = this.fpsFrames * 1000 / (now - this.fpsWindow);
+      this.fpsFrames = 0; this.fpsWindow = now;
     }
-  } catch (e) { console.error("scene:", e); }
-}
 
+    const srcCanvas = this.captureFrame();
+    if (poseLandmarker && srcCanvas && now - this.lastPose >= 66) {
+      this.lastPose = now;
+      const result = poseLandmarker.detectForVideo(srcCanvas, now);
+      const rawBodies = (result.landmarks || []).map(lm =>
+        analyseBody(lm, this.matchPrev(lm)));
+
+      // nearest-centroid identity matching against previous frame
+      const matched = [];
+      for (const raw of rawBodies) {
+        let best = null, bestD = 0.25;
+        for (const prev of this.bodies) {
+          const d = Math.hypot(raw.centre.x - prev.centre.x,
+                               raw.centre.y - prev.centre.y);
+          if (d < bestD) { best = prev; bestD = d; }
+        }
+        matched.push({ raw, prev: best });
+      }
+      // keep stable per-person state
+      const newBodies = matched.map(({ raw, prev }) => {
+        const b = { ...raw };
+        if (prev) {
+          b.angle = raw.angle === null ? prev.angle : raw.angle;
+          b.stillSince = prev.stillSince;
+          b.personId = prev.personId;
+        } else {
+          b.personId = CameraFeed.nextPersonId++;
+        }
+        return b;
+      });
+      this.bodies = newBodies;
+      this.people = this.bodies.length;
+    }
+
+    // engine tick per body
+    for (const b of this.bodies) this.engineTick(b, now);
+    if (!this.bodies.length && this.state !== "IDLE" && this.state !== "ALERTED")
+      this.setState("IDLE");
+
+    this.drawHud();
+  }
+
+  matchPrev(lm) {
+    // find nearest previous body for angle smoothing
+    if (!lm || !lm.length) return null;
+    const c = { x: (lm[L_SHOULDER].x + lm[R_SHOULDER].x) / 2,
+                y: (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 };
+    let best = null, bestD = 0.25;
+    for (const b of this.bodies) {
+      const d = Math.hypot(b.centre.x - c.x, b.centre.y - c.y);
+      if (d < bestD) { best = b; bestD = d; }
+    }
+    return best;
+  }
+
+  drawHud() {
+    const src = this.mode === "cctv" ? this.relayImg : this.video;
+    const w = this.hud.width = src.naturalWidth || src.videoWidth || 640;
+    const h = this.hud.height = src.naturalHeight || src.videoHeight || 480;
+    const ctx = this.hudCtx;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.fillStyle = "rgba(0,0,0,0.06)";
+    for (let y = 0; y < h; y += 3) ctx.fillRect(0, y, w, 1);
+
+    const accent = STATE_COLORS[this.state] || "#8a8a8a";
+    ctx.strokeStyle = accent; ctx.lineWidth = 2;
+    const inset = 10, leg = 22;
+    const corners = [
+      [inset, inset, 1, 1], [w - inset, inset, -1, 1],
+      [inset, h - inset, 1, -1], [w - inset, h - inset, -1, -1],
+    ];
+    for (const [cx, cy, sx, sy] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(cx + leg * sx, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + leg * sy);
+      ctx.stroke();
+    }
+
+    if (this.running && this.state !== "IDLE") {
+      ctx.strokeStyle = accent + "55"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.roundRect(1.5, 1.5, w - 3, h - 3, 10); ctx.stroke();
+    }
+
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "rgba(0,0,0,0.25)"); grad.addColorStop(0.15, "rgba(0,0,0,0)");
+    grad.addColorStop(0.85, "rgba(0,0,0,0)"); grad.addColorStop(1, "rgba(0,0,0,0.25)");
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+
+    for (const b of this.bodies) {
+      const pc = POSTURE_COLORS[b.posture] || "#aaa";
+      if (b.landmarks) drawSkeleton(ctx, b.landmarks, w, h, pc);
+      ctx.strokeStyle = pc; ctx.lineWidth = 2;
+      ctx.strokeRect(b.bbox.x * w, b.bbox.y * h, b.bbox.w * w, b.bbox.h * h);
+      const tag = `P${b.personId ?? "?"} ${b.posture}` +
+        (b.angle != null ? ` ${Math.round(b.angle)}°` : "");
+      ctx.fillStyle = pc;
+      ctx.fillRect(b.bbox.x * w, Math.max(b.bbox.y * h - 24, 0),
+                   ctx.measureText(tag).width + 40, 22);
+      ctx.fillStyle = "#0b0f24";
+      ctx.font = "bold 13px Consolas, monospace";
+      ctx.fillText(tag, b.bbox.x * w + 6, Math.max(b.bbox.y * h - 7, 16));
+    }
+  }
+}
+CameraFeed.nextPersonId = 1;
+
+// ── scene-check policy ──────────────────────────────────────────────────────
 const SYSTEM_POLICY = `You are the safety decision engine of TuAI Watch, a home warning device that looks after a 90-year-old woman who lives alone most of the day. Your job is to notice when something may be wrong, check it calmly, and tell her family - without surveilling her identity and without crying wolf.
 
 HARD RULES (never violate):
@@ -563,320 +765,182 @@ Classify the scene as exactly one of:
 Answer ONLY with JSON, no markdown:
 {"scene": "<max 12 words, dignified description of what you see>", "state": "OK|SLEEPING|SUSPICIOUS|EMERGENCY", "reason": "<max 15 words why>", "sleep_vs_faint": "sleep|faint|unclear"}`;
 
-// ── skeleton drawing ───────────────────────────────────────────────────────
-const POSE_EDGES = [
-  [11,12],[11,13],[13,15],[12,14],[14,16],           // arms
-  [11,23],[12,24],[23,24],                            // torso
-  [23,25],[25,27],[24,26],[26,28],                    // legs
-  [27,29],[29,31],[28,30],[30,32],                    // feet
-  [0,11],[0,12],                                      // head-shoulders
-];
+// ── feeds management (multi-camera grid) ────────────────────────────────────
+const feeds = [];
 
-function drawSkeleton(ctx, landmarks, w, h, color) {
-  // mirrored x: video is CSS scaleX(-1)
-  const px = i => (1 - landmarks[i].x) * w;
-  const py = i => landmarks[i].y * h;
-  const visOf = i => (landmarks[i] && landmarks[i].v !== undefined
-                      ? landmarks[i].v : (landmarks[i]?.visibility ?? 1));
-  ctx.lineCap = "round";
-  for (const [a, b] of POSE_EDGES) {
-    if (!landmarks[a] || !landmarks[b]) continue;
-    const va = visOf(a), vb = visOf(b);
-    // occlusion: bone hidden if either endpoint is behind the body
-    const conf = Math.min(va, vb);
-    if (conf < 0.45) continue;               // fully occluded: skip
-    ctx.globalAlpha = Math.min(conf, 1);     // partially occluded: fade
-    ctx.strokeStyle = color; ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b));
-    ctx.stroke();
-  }
-  // joints
-  for (let i = 0; i < landmarks.length; i++) {
-    const v = visOf(i);
-    if (v < 0.45) continue;                  // hidden joint: skip
-    ctx.globalAlpha = Math.min(v, 1);
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(px(i), py(i), 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
+function addFeed(cfgCamera, index) {
+  const feed = new CameraFeed(cfgCamera, index);
+  feed.mount(document.getElementById("camGrid"));
+  feeds.push(feed);
+  return feed;
 }
 
-// ── HUD painting ────────────────────────────────────────────────────────────
-function drawHud() {
-  const w = hud.width = video.videoWidth || 640;
-  const h = hud.height = video.videoHeight || 480;
-  const ctx = hudCtx;
-  ctx.clearRect(0, 0, w, h);
-
-  // scan lines
-  ctx.fillStyle = "rgba(0,0,0,0.06)";
-  for (let y = 0; y < h; y += 3) ctx.fillRect(0, y, w, 1);
-
-  // corner brackets in state color
-  const accent = STATE_COLORS[S.state] || "#8a8a8a";
-  ctx.strokeStyle = accent; ctx.lineWidth = 2;
-  const inset = 10, leg = 22;
-  const corners = [
-    [inset, inset, 1, 1], [w - inset, inset, -1, 1],
-    [inset, h - inset, 1, -1], [w - inset, h - inset, -1, -1],
-  ];
-  for (const [cx, cy, sx, sy] of corners) {
-    ctx.beginPath();
-    ctx.moveTo(cx + leg * sx, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + leg * sy);
-    ctx.stroke();
-  }
-
-  // live edge glow
-  if (S.running && S.state !== "IDLE") {
-    ctx.strokeStyle = accent + "55"; ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.roundRect(1.5, 1.5, w - 3, h - 3, 10);
-    ctx.stroke();
-  }
-
-  // vignette
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, "rgba(0,0,0,0.25)");
-  grad.addColorStop(0.15, "rgba(0,0,0,0)");
-  grad.addColorStop(0.85, "rgba(0,0,0,0)");
-  grad.addColorStop(1, "rgba(0,0,0,0.25)");
-  ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-
-  // skeleton + body box + torso
-  if (S.lastBodyDraw && S.rawLandmarks) {
-    const pc = { UPRIGHT: "#3fb950", BENT: "#f0883e", LYING: "#f85149" }[S.posture] || "#aaa";
-    drawSkeleton(ctx, S.rawLandmarks, w, h, pc);
-  }
-  if (S.lastBodyDraw) {
-    const { x, y, w: bw, h: bh, posture, angle } = S.lastBodyDraw;
-    const pc = { UPRIGHT: "#3fb950", BENT: "#f0883e", LYING: "#f85149" }[posture] || "#aaa";
-    ctx.strokeStyle = pc; ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, bw, bh);
-    const tag = `${posture}${angle != null ? " " + Math.round(angle) + "°" : ""}`;
-    ctx.fillStyle = pc;
-    ctx.fillRect(x, Math.max(y - 24, 0), ctx.measureText(tag).width + 60, 22);
-    ctx.fillStyle = "#0b0f24";
-    ctx.font = "bold 13px Consolas, monospace";
-    ctx.fillText(tag, x + 6, Math.max(y - 7, 16));
-  }
+function removeFeed(index) {
+  const i = feeds.findIndex(f => f.index === index);
+  if (i < 0) return;
+  feeds[i].stop();
+  feeds[i].unmount();
+  feeds.splice(i, 1);
+  CFG.cameras.splice(i, 1);
+  saveCfg(CFG);
+  // reindex remaining feeds
+  feeds.forEach((f, k) => { f.index = k; });
+  renderCamConfigList();
 }
 
-// ── main loop ───────────────────────────────────────────────────────────────
-async function loop() {
-  if (!S.running) return;
+// ── global loop: all feeds tick in one rAF cycle ────────────────────────────
+let rafActive = false;
+function globalLoop() {
+  if (!globalRunning) return;
   const now = performance.now();
-
-  // fps
-  S.fpsFrames++;
-  if (now - S.fpsWindow >= 1000) {
-    S.fps = S.fpsFrames * 1000 / (now - S.fpsWindow);
-    S.fpsFrames = 0; S.fpsWindow = now;
-    $("tileFps").textContent = Math.round(S.fps);
+  for (const feed of feeds) {
+    try { feed.tick(now); } catch (e) { console.error("feed tick:", feed.name, e); }
   }
+  updateGlobalTiles(now);
+  requestAnimationFrame(globalLoop);
+}
 
-  // pose analysis — throttled to ~15fps: full-rate adds nothing (posture
-  // changes take seconds) but costs continuous GPU. Render stays at full fps.
-  const srcFrame = captureSourceFrame();
-  if (poseLandmarker && srcFrame && srcFrame.width > 0 && now - S.lastPose >= 66) {
-    S.lastPose = now;
-    const result = poseLandmarker.detectForVideo(srcFrame, now);
-    const landmarks = result.landmarks;
-    const body = analyseBody(landmarks, now);
-    if (body.present) {
-      S.lastBodyDraw = {
-        x: body.bbox.x * video.videoWidth,
-        y: body.bbox.y * video.videoHeight,
-        w: body.bbox.w * video.videoWidth,
-        h: body.bbox.h * video.videoHeight,
-        posture: body.posture, angle: body.angle,
-      };
-    } else {
-      S.lastBodyDraw = null;
-    }
-    await engineTick(now, landmarks);
-    sceneCheck(); // async fire-and-forget, rate-limited internally
-  }
-
-  // tiles — throttle DOM writes to 4Hz (browsers reflow on every write)
+function updateGlobalTiles(now) {
   if (now - S.lastDom < 250) return;
   S.lastDom = now;
-  drawHud();
-  const angle = S.bodyAngle;
-  $("tilePosture").textContent = S.posture + (angle != null ? ` ${Math.round(angle)}°` : "");
-  $("tilePosture").style.color =
-    ({ UPRIGHT: "#3fb950", BENT: "#f0883e", LYING: "#f85149" }[S.posture] || "#ededed");
-  const stillFor = S.stillSince ? (performance.now() - S.stillSince) / 1000 : 0;
-  $("tileStillness").textContent =
-    S.state === "SLEEPING" ? "resting" :
-    stillFor > 1 ? `${Math.floor(stillFor)}s still` : "moving";
-  $("tileStillness").style.color = "#ededed";
-
-  // session clock
-  if (S.sessionStart) {
-    const el = Math.floor((Date.now() - S.sessionStart) / 1000);
-    $("sessionLabel").textContent = S.posture === "NO_BODY"
-      ? "SEARCHING FOR A PERSON…"
-      : `MONITORING · ${Math.floor(el / 3600)}:${String(Math.floor(el / 60) % 60).padStart(2, "0")}:${String(el % 60).padStart(2, "0")}`;
-  }
-
-  // if CCTV mode and the relay img failed to load, surface it and reset
-  if (SOURCE.mode === "cctv") {
-    relayImg.onerror = () => {
-      if (!S.running) return;
-      S.running = false;
-      $("btnStart").disabled = false;
-      $("btnStop").disabled = true;
-      relayImg.style.display = "none";
-      video.style.display = "block";
-      setState("IDLE", "CCTV relay stream failed to load — check the relay URL / relay is running.");
-      logEvent("relay_error", "MJPEG stream failed: " + SOURCE.relayUrl);
-    };
-  }
-  requestAnimationFrame(loop);
+  // fps tile shows the average across feeds
+  const totalFps = feeds.reduce((a, f) => a + f.fps, 0);
+  $("tileFps").textContent = Math.round(totalFps / Math.max(feeds.length, 1));
+  // people detected across all feeds
+  $("tilePeople").textContent = feeds.reduce((a, f) => a + f.people, 0);
+  // active alerts
+  $("tileAlerts").textContent = feeds.filter(f => f.state === "ALERTED").length;
+  $("tileCameras").textContent = feeds.filter(f => f.running).length;
 }
 
-// ── start / stop ────────────────────────────────────────────────────────────
-async function start() {
-  SOURCE.mode = $("sourceMode").value;
-  SOURCE.relayUrl = $("relayUrl").value;
+// ── session state S (compat with logEvent/alerts) ───────────────────────────
+const S = { lastDom: 0 };
+
+// ── start / stop all ────────────────────────────────────────────────────────
+async function startAll() {
   $("btnStart").disabled = true;
-  setState("WATCHING", "Requesting camera…");
-  try {
-    const ok = await initPose();
-    if (!ok) {
-      $("btnStart").disabled = false;
-      setState("WATCHING", "Pose AI failed to load — check internet.");
-      return;
-    }
-
-    if (SOURCE.mode === "cctv") {
-      const url = SOURCE.relayUrl.replace(/\/$/, "");
-      if (!url) {
-        $("btnStart").disabled = false;
-        setState("IDLE", "Enter the CCTV relay URL in Configuration → CAMERA SOURCE (field below).");
-        return;
-      }
-      // MJPEG relay: an <img> keeps loading the multipart stream; the loop
-      // paints it into the source canvas for pose analysis.
-      relayImg.src = url + "/stream?t=" + Date.now();
-      SOURCE.stream = null;
-      video.style.display = "none";
-      relayImg.style.display = "block";
-    } else {
-      const dev = SOURCE.mode === "phone" ? { deviceId: SOURCE.deviceId } : true;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: SOURCE.mode === "phone" && !SOURCE.deviceId
-          ? { width: { ideal: 1280 }, height: { ideal: 720 } }
-          : dev === true ? { width: { ideal: 1280 }, height: { ideal: 720 } } : dev,
-        audio: false,
-      });
-      video.srcObject = stream;
-      await video.play();
-      relayImg.style.display = "none";
-      video.style.display = "block";
-    }
-
-    S.running = true;
-    S.sessionStart = Date.now();
-    $("btnStop").disabled = false;
-    $("btnAck").disabled = false;
-    setState("WATCHING", SOURCE.mode === "cctv"
-      ? "CCTV relay connected — monitoring the Tapo feed"
-      : "Camera connected — monitoring");
-    logEvent("started", "Monitoring started (" + SOURCE.mode + ").");
-    // if CCTV mode and the relay img failed to load, surface it and reset
-  if (SOURCE.mode === "cctv") {
-    relayImg.onerror = () => {
-      if (!S.running) return;
-      S.running = false;
-      $("btnStart").disabled = false;
-      $("btnStop").disabled = true;
-      relayImg.style.display = "none";
-      video.style.display = "block";
-      setState("IDLE", "CCTV relay stream failed to load — check the relay URL / relay is running.");
-      logEvent("relay_error", "MJPEG stream failed: " + SOURCE.relayUrl);
-    };
-  }
-  requestAnimationFrame(loop);
-  } catch (err) {
+  const ok = await initPose();
+  if (!ok) {
     $("btnStart").disabled = false;
-    setState("IDLE", "Camera denied or unavailable: " + err.message);
+    $("stateBanner").textContent = "Pose AI failed to load — check internet.";
+    return;
   }
+  collectCfg();
+  for (const feed of feeds) await feed.start();
+  globalRunning = true;
+  $("btnStop").disabled = false;
+  $("btnAck").disabled = false;
+  $("btnZone").disabled = false;
+  $("connPill").textContent = "● LIVE";
+  $("connPill").style.color = "var(--good)";
+  $("stateBanner").textContent = feeds.length
+    ? `Monitoring ${feeds.length} camera${feeds.length > 1 ? "s" : ""}`
+    : "No cameras configured — add one first";
+  $("stateBanner").style.color = feeds.length ? "var(--good)" : "var(--warn)";
+  logEvent("system", "—", "Monitoring started.");
+  requestAnimationFrame(globalLoop);
 }
 
-function stop() {
-  S.running = false;
-  if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
-  video.srcObject = null;
-  relayImg.src = "";
-  relayImg.style.display = "none";
-  video.style.display = "block";
+function stopAll() {
+  globalRunning = false;
+  for (const feed of feeds) feed.stop();
   $("btnStart").disabled = false;
   $("btnStop").disabled = true;
   $("btnAck").disabled = true;
+  $("btnZone").disabled = true;
   $("connPill").textContent = "● OFFLINE";
   $("connPill").style.color = "var(--dim)";
-  $("liveBadge").textContent = "● OFFLINE";
-  $("liveBadge").classList.remove("live");
-  setState("IDLE", "");
-  $("sessionLabel").textContent = "MONITORING IDLE";
-  logEvent("stopped", "Monitoring stopped.");
+  $("stateBanner").textContent = "Idle — press Start watching";
+  $("stateBanner").style.color = "var(--txt)";
+  logEvent("system", "—", "Monitoring stopped.");
+}
+
+function acknowledgeAll() {
+  for (const feed of feeds) {
+    if (feed.state === "ALERTED") {
+      feed.alerted = false;
+      feed.setState("WATCHING", "Acknowledged by family.");
+    }
+  }
+  logEvent("system", "—", "All alerts acknowledged.");
+}
+
+// ── camera config list (sidebar) ────────────────────────────────────────────
+function renderCamConfigList() {
+  const list = $("camConfigList");
+  if (!list) return;
+  list.innerHTML = "";
+  CFG.cameras.forEach((cam, i) => {
+    const div = document.createElement("div");
+    div.className = "cam-config";
+    div.style.cssText = "border:1px solid var(--line);border-radius:9px;padding:10px;margin-bottom:8px";
+    div.innerHTML = `
+      <label>Camera ${i + 1} name</label>
+      <input type="text" value="${cam.name}" data-i="${i}" data-field="name">
+      <label>Source</label>
+      <select data-i="${i}" data-field="mode">
+        <option value="webcam" ${cam.mode === "webcam" ? "selected" : ""}>💻 Webcam</option>
+        <option value="phone" ${cam.mode === "phone" ? "selected" : ""}>📱 Phone cam</option>
+        <option value="cctv" ${cam.mode === "cctv" ? "selected" : ""}>📡 CCTV relay</option>
+      </select>
+      <div data-relay style="${cam.mode === "cctv" ? "" : "display:none"}">
+        <label>Relay URL</label>
+        <input type="text" value="${cam.relayUrl || ""}" data-i="${i}" data-field="relayUrl"
+               placeholder="http://192.168.1.x:8090">
+      </div>
+      <button class="btn" data-remove="${i}" style="width:100%;margin-top:6px;padding:7px;font-size:11px">🗑 Remove</button>`;
+    list.appendChild(div);
+    div.querySelector("[data-remove]").addEventListener("click", () => {
+      CFG.cameras.splice(i, 1);
+      saveCfg(CFG); CFG = loadCfg();
+      renderCamConfigList();
+    });
+    div.querySelectorAll("[data-field]").forEach(inp => {
+      inp.addEventListener("input", () => {
+        CFG.cameras[i][inp.dataset.field] = inp.value;
+        saveCfg(CFG);
+      });
+    });
+    div.querySelector("select").addEventListener("change", e => {
+      CFG.cameras[i].mode = e.target.value;
+      saveCfg(CFG);
+      renderCamConfigList();
+    });
+  });
 }
 
 // ── wire up UI ──────────────────────────────────────────────────────────────
-$("btnStart").addEventListener("click", start);
-$("btnStop").addEventListener("click", stop);
-$("btnAck").addEventListener("click", () => {
-  if (S.state === "ALERTED") clearAlert("Acknowledged by family.");
+$("btnStart").addEventListener("click", startAll);
+$("btnStop").addEventListener("click", stopAll);
+$("btnAck").addEventListener("click", acknowledgeAll);
+$("btnAddCam").addEventListener("click", () => {
+  CFG.cameras.push({
+    name: `Camera ${CFG.cameras.length + 1}`,
+    mode: "webcam", deviceId: "", relayUrl: "",
+  });
+  saveCfg(CFG); CFG = loadCfg();
+  renderCamConfigList();
+});
+$("btnZone").addEventListener("click", () => {
+  // mark rest zone at centre of the first running feed's view
+  const feed = feeds.find(f => f.running);
+  const centre = feed?.bodies?.[0]?.centre || { x: 0.5, y: 0.5 };
+  CFG.restZones.push({
+    name: `rest ${CFG.restZones.length + 1}`,
+    x: Math.max(centre.x - 0.15, 0), y: Math.max(centre.y - 0.2, 0),
+    w: 0.3, h: 0.4,
+  });
+  saveCfg(CFG); CFG = loadCfg();
+  renderZones();
+});
+$("btnClearZones").addEventListener("click", () => {
+  CFG.restZones = []; saveCfg(CFG); CFG = loadCfg(); renderZones();
 });
 $("btnTestMsg").addEventListener("click", async () => {
   collectCfg();
   const ok = await sendTelegram("🧪 TuAI Watch test message — alerts are wired up.");
   alert(ok ? "Sent! Check your Telegram." : "Failed — check token/chat ids.");
 });
-$("btnZone").addEventListener("click", () => {
-  const zx = Math.max((S.lastBodyDraw ? (S.lastBodyDraw.x + S.lastBodyDraw.w / 2) / (video.videoWidth || 640) : 0.5) - 0.15, 0);
-  const zy = Math.max((S.lastBodyDraw ? (S.lastBodyDraw.y + S.lastBodyDraw.h / 2) / (video.videoHeight || 480) : 0.5) - 0.2, 0);
-  const zone = { name: `rest ${CFG.restZones.length + 1}`, x: zx, y: zy, w: 0.3, h: 0.4 };
-  CFG.restZones.push(zone);
-  saveCfg(CFG); CFG = loadCfg();
-  renderZones();
-});
-$("btnClearZones").addEventListener("click", () => {
-  CFG.restZones = []; saveCfg(CFG); renderZones();
-});
-function renderZones() {
-  const el = $("zoneList");
-  el.textContent = CFG.restZones.length
-    ? CFG.restZones.map(z => z.name).join(", ") + " — marked."
-    : "None marked yet.";
-}
-
-// sliders live-update the labels + cfg
-$("stillSeconds").addEventListener("input", e => {
-  $("stillVal").textContent = e.target.value; CFG.stillSeconds = +e.target.value; saveCfg(CFG);
-});
-$("nightSeconds").addEventListener("input", e => {
-  $("nightVal").textContent = e.target.value; CFG.nightSeconds = +e.target.value; saveCfg(CFG);
-});
-$("testDuration").addEventListener("input", e => {
-  $("testVal").textContent = e.target.value; CFG.testDuration = +e.target.value; saveCfg(CFG);
-});
-$("sceneInterval").addEventListener("input", e => {
-  CFG.sceneInterval = +e.target.value;
-  $("sceneVal").textContent = e.target.value;
-  saveCfg(CFG);
-});
-$("botToken").addEventListener("input", e => { CFG.botToken = e.target.value; saveCfg(CFG); });
-$("chatIds").addEventListener("input", e => {
-  CFG.chatIds = e.target.value.split(",").map(x => x.trim()).filter(Boolean); saveCfg(CFG);
-});
-
-// auto-detect chat ids from getUpdates (token only — same mechanism the
-// desktop setup uses). Must be run after the bot has received a message.
 $("btnFetchChats").addEventListener("click", async () => {
   collectCfg();
   const token = CFG.botToken.trim();
@@ -889,37 +953,32 @@ $("btnFetchChats").addEventListener("click", async () => {
       const m = u.message || u.channel_post || {};
       if (m.chat?.id) ids.add(String(m.chat.id));
     }
-    if (!ids.size) {
-      alert("No chats found. Open Telegram, press START on the bot (or message the family group), then try again.");
-      return;
-    }
+    if (!ids.size) { alert("No chats found. Message the bot first, then retry."); return; }
     CFG.chatIds = [...ids];
     $("chatIds").value = CFG.chatIds.join(", ");
-    saveCfg(CFG);
+    saveCfg(CFG); CFG = loadCfg();
     alert("Detected chat ids: " + CFG.chatIds.join(", "));
   } catch (e) { alert("Failed: " + e.message); }
 });
-
-// ── unified camera source ───────────────────────────────────────────────────
-$("sourceMode").addEventListener("change", () => {
-  SOURCE.mode = $("sourceMode").value;
-  $("relayRow").classList.toggle("hidden", SOURCE.mode !== "cctv");
-  saveCfg(CFG);
+$("btnClearZones").addEventListener("click", () => {
+  CFG.restZones = []; saveCfg(CFG); CFG = loadCfg(); renderZones();
 });
-$("relayUrl").addEventListener("input", e => { SOURCE.relayUrl = e.target.value.trim(); saveCfg(CFG); });
-$("relayImg").addEventListener("load", () => { SOURCE.imgReady = true; });
+
+function renderZones() {
+  const el = $("zoneList");
+  el.textContent = CFG.restZones.length
+    ? CFG.restZones.map(z => z.name).join(", ") + " — marked."
+    : "None marked yet.";
+}
+$("btnZone").addEventListener("click", () => {}); // handled above; keep id valid
 
 function collectCfg() {
   CFG.botToken = $("botToken").value;
-  CFG.chatIds = $("chatIds").value.split(",").map(s => s.trim()).filter(Boolean);
-  saveCfg(CFG);
+  CFG.chatIds = $("chatIds").value.split(",").map(x => x.trim()).filter(Boolean);
+  saveCfg(CFG); CFG = loadCfg();
 }
 
-// ── init: restore config into UI ────────────────────────────────────────────
 (function initUI() {
-  SOURCE.mode = CFG.sourceMode || "webcam";
-  $("sourceMode").value = SOURCE.mode;
-  if (SOURCE.mode === "cctv") $("relayRow").classList.remove("hidden");
   $("botToken").value = CFG.botToken || "";
   $("chatIds").value = CFG.chatIds.join(", ");
   $("stillSeconds").value = CFG.stillSeconds; $("stillVal").textContent = CFG.stillSeconds;
@@ -928,9 +987,19 @@ function collectCfg() {
   $("sceneInterval").value = CFG.sceneInterval;
   $("sceneVal").textContent = CFG.sceneInterval;
   renderZones();
+  renderCamConfigList();
 })();
 
-
-
-
-// rebuild-v3 2026-12-03T01:15:04.694008
+// sliders — live labels + cfg
+$("stillSeconds").addEventListener("input", e => {
+  CFG.stillSeconds = +e.target.value; $("stillVal").textContent = e.target.value; saveCfg(CFG);
+});
+$("nightSeconds").addEventListener("input", e => {
+  CFG.nightSeconds = +e.target.value; $("nightVal").textContent = e.target.value; saveCfg(CFG);
+});
+$("testDuration").addEventListener("input", e => {
+  CFG.testDuration = +e.target.value; $("testVal").textContent = e.target.value; saveCfg(CFG);
+});
+$("sceneInterval").addEventListener("input", e => {
+  CFG.sceneInterval = +e.target.value; $("sceneVal").textContent = e.target.value; saveCfg(CFG);
+});

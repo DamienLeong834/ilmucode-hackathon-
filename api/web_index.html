@@ -121,62 +121,45 @@
 
 <div class="shell">
   <main>
-    <div class="hero" id="hero">
-      <video id="video" autoplay muted playsinline></video>
-      <img id="relayImg" alt="" style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
-      <canvas id="hudCanvas"></canvas>
-      <div class="scrim-top">
-        <span class="scrim-label">GRANDMOTHER CAM · LIVING ROOM</span>
-        <span class="badge" id="liveBadge">● OFFLINE</span>
-      </div>
-      <div class="scrim-bot">
-        <span class="scrim-label mono" id="sessionLabel">MONITORING IDLE</span>
-        <span class="scrim-label">🔒 ON-DEVICE · NOTHING UPLOADED</span>
-      </div>
+    <div class="banner">
+      <span class="dot" id="stateDot">●</span>
+      <span id="stateBanner">Idle — add cameras, then press Start watching</span>
     </div>
 
     <div class="tiles">
+      <div class="tile"><div class="tile-head"><span class="tile-glyph">📹</span>
+        <span class="tile-cap">CAMERAS</span></div>
+        <div class="tile-val" id="tileCameras">0</div></div>
       <div class="tile"><div class="tile-head"><span class="tile-glyph">🧍</span>
-        <span class="tile-cap">BODY POSTURE</span></div>
-        <div class="tile-val" id="tilePosture">—</div></div>
-      <div class="tile"><div class="tile-head"><span class="tile-glyph">⏸</span>
-        <span class="tile-cap">STILLNESS</span></div>
-        <div class="tile-val" id="tileStillness">—</div></div>
-      <div class="tile"><div class="tile-head"><span class="tile-glyph">👁</span>
-        <span class="tile-cap">TUAI SCENE CHECK</span></div>
-        <div class="tile-val" id="tileAI">off</div></div>
+        <span class="tile-cap">PEOPLE DETECTED</span></div>
+        <div class="tile-val" id="tilePeople">0</div></div>
+      <div class="tile"><div class="tile-head"><span class="tile-glyph">🚨</span>
+        <span class="tile-cap">ACTIVE ALERTS</span></div>
+        <div class="tile-val" id="tileAlerts">0</div></div>
       <div class="tile"><div class="tile-head"><span class="tile-glyph">⚡</span>
-        <span class="tile-cap">FPS</span></div>
+        <span class="tile-cap">TOTAL FPS</span></div>
         <div class="tile-val" id="tileFps">0</div></div>
     </div>
 
-    <div class="banner">
-      <span class="dot" id="stateDot">●</span>
-      <span id="stateBanner">Idle — press Start watching</span>
-    </div>
+    <!-- multi-camera grid -->
+    <div id="camGrid" class="cam-grid"></div>
 
     <div class="row">
       <button class="btn teal" id="btnStart">▶ Start watching</button>
       <button class="btn" id="btnStop" disabled>■ Stop</button>
       <button class="btn" id="btnAck" disabled>✓ All clear</button>
-      <button class="btn" id="btnZone">⛳ Mark rest zone here</button>
+      <button class="btn" id="btnZone" disabled>⛳ Mark rest zone</button>
+      <button class="btn" id="btnAddCam">＋ Add camera</button>
     </div>
 
     <div class="row" style="margin-top:6px">
       <span class="dim" id="statusLine" style="color:var(--dim);font-size:11px"></span>
     </div>
-
-        <div id="paneExe" class="hidden">
-          <div style="font-size:12px;color:var(--dim);margin-bottom:8px">
-            Full-fidelity deployment: 2K Tapo feed, siren, spotlight, PTZ controls.
-            Download from the Releases page.
-          </div>
-          <a class="btn" style="display:block;text-align:center;text-decoration:none"
-             href="https://github.com/DamienLeong834/TuAI-Watch/releases" target="_blank">💻 Download exe</a>
-        </div>
-      </div>
-    </div>
   </main>
+
+  <aside>
+    <div class="side-cap">ALERT HISTORY</div>
+    <ul id="history"><li class="empty">No events yet. When something abnormal happens, it shows up here.</li></ul>
 
   <aside>
     <div class="side-cap">ALERT HISTORY</div>
@@ -221,22 +204,10 @@
     </div>
 
     <div class="group">
-      <div class="group-title">CAMERA SOURCE</div>
-      <label>Monitor through…</label>
-      <select id="sourceMode">
-        <option value="webcam">💻 Webcam (built-in / laptop)</option>
-        <option value="phone">📱 Phone cam (GlideX / DroidCam)</option>
-        <option value="cctv">📡 CCTV camera (via relay)</option>
-      </select>
-      <div id="relayRow" class="hidden" style="margin-top:8px">
-        <label>Relay URL (from rtsp_relay.py at home)</label>
-        <input type="text" id="relayUrl" placeholder="http://192.168.1.x:8090">
-        <div class="val-note">Run rtsp_relay.py on the PC connected to the Tapo camera. The relay bridges RTSP into the browser — one tap and the CCTV feed feeds the same AI.</div>
-      </div>
-      <div class="val-note" id="srcNote" style="margin-top:6px">
-        RTSP itself needs the desktop exe — browsers can't open RTSP streams. The
-        relay bridges it: the exe/relay reads the camera at home, this page analyzes it.
-      </div>
+      <div class="group-title">CAMERA SOURCES</div>
+      <div id="camConfigList"></div>
+      <button class="btn" style="width:100%;margin-top:8px" id="btnAddCamConfig">＋ Add camera</button>
+      <div class="val-note">Each camera gets its own tile, skeleton AI and alerts in the grid.</div>
     </div>
 
     <div class="group">
