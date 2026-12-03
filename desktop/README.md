@@ -17,7 +17,7 @@ browser page. Runs the skeleton AI in the browser (on-device), ILMU Vision
 scene checks via a server-side proxy, and Telegram alerts. No install, works
 on phones.
 
-This desktop edition (`facesense/`) is the original hackathon build, kept as a
+This desktop edition (`desktop/`) is the original hackathon build, kept as a
 bonus: native RTSP, PySide6 UI, camera controls. **The web app is the product.**
 
 ---
@@ -108,7 +108,7 @@ ALERTED     no reaction — family notified (latched until upright / acknowledge
 
 ## Setup checklist (print this for the family)
 
-- [ ] Run from source: `.venv\Scripts\python.exe facesense	uai_desktop.py` (see Building from source below)
+- [ ] Run from source: `.venv\Scripts\python.exe desktop	uai_desktop.py` (see Building from source below)
 - [ ] Pick camera: webcam `0`, phone via GlideX/DroidCam (`1`), or Tapo RTSP URL
 - [ ] **Mark rest zones** where sleeping is normal (bed, sofa)
 - [ ] Telegram bot: token + chat ids in Configuration → Send test message → phone buzzes
@@ -153,21 +153,21 @@ Requires **Python 3.12** (MediaPipe ships wheels only up to 3.12):
 
 ```bat
 python -m venv .venv
-.venv\Scripts\pip install -r facesense\requirements.txt PyInstaller
-.venv\Scripts\pyinstaller.exe facesense\tuai_watch.spec --noconfirm
+.venv\Scripts\pip install -r desktop\requirements.txt PyInstaller
+.venv\Scripts\pyinstaller.exe desktop\tuai_watch.spec --noconfirm
 :: -> dist\TuAIWatch.exe
 ```
 
 Run from source instead of the exe:
 
 ```bat
-.venv\Scripts\python.exe facesense\tuai_desktop.py
+.venv\Scripts\python.exe desktop\tuai_desktop.py
 ```
 
 **Project layout:**
 
 ```
-facesense/
+desktop/
   tuai_desktop.py     Desktop app (this exe) — UI + pipeline
   tuai_watch.spec     PyInstaller build recipe
   body_tracker.py     Pose landmarks → posture, camera-shake compensation

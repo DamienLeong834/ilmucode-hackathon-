@@ -1,6 +1,6 @@
-facesense/models
-facesense/requirements.txt
-facesense/*.py
+desktop/models
+desktop/requirements.txt
+desktop/*.py
 docs
 build
 dist

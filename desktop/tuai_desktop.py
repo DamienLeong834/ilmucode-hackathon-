@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # facesense/
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # desktop/
 
 import cv2
 import numpy as np

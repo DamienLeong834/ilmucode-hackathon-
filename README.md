@@ -114,10 +114,10 @@ Any genuine reaction at any point clears back to WATCHING and logs *"checked, re
 
 ## The desktop app (bonus, from the hackathon build)
 
-`facesense/` holds the original PySide6 desktop edition — RTSP/CCTV monitoring with camera-shake compensation, Telegram alerts, and the same alert engine as a local Python package (`facesense/tuai/`). It predates the web edition and is kept for completeness; **the web app is the product**.
+`desktop/` holds the original PySide6 desktop edition — RTSP/CCTV monitoring with camera-shake compensation, Telegram alerts, and the same alert engine as a local Python package (`desktop/tuai/`). It predates the web edition and is kept for completeness; **the web app is the product**.
 
 ```
-facesense/
+desktop/
   tuai_desktop.py   Desktop app (PySide6)
   body_tracker.py   Pose landmarks → posture, camera-shake compensation
   shake_comp.py     Global-motion compensation (handheld camera support)
@@ -147,7 +147,7 @@ api/
   requirements.txt  requests only
 docs/               The web edition source: index.html + tuai.js
 rtsp_relay.py       RTSP → MJPEG relay for browser CCTV viewing (run at home)
-facesense/          Desktop edition (bonus; see above)
+desktop/          Desktop edition (bonus; see above)
 vercel.json         /api/scene rewrite
 requirements.txt    Root (Vercel build)
 ```
