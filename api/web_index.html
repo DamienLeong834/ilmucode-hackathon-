@@ -111,10 +111,29 @@ main{overflow-y:auto;padding:22px;display:flex;flex-direction:column;gap:16px}
 .cam{
   position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--line);
   background:#000;transition:border-color .3s,transform .3s;animation:rise .6s ease both;
+  aspect-ratio:16/10;max-height:62vh;
 }
 .cam:hover{border-color:rgba(255,255,255,.3);transform:scale(1.01)}
 .cam.active{border-color:rgba(255,255,255,.6);box-shadow:0 0 0 1px rgba(255,255,255,.4)}
 .cam canvas{width:100%;height:100%;display:block}
+.cam video,.cam img{width:100%;height:100%;object-fit:contain;display:block}
+.cam-tile{position:relative;display:flex;flex-direction:column;border:1px solid var(--line);
+  border-radius:14px;overflow:hidden;background:#000}
+.cam-tile .cam-head{display:flex;align-items:center;gap:10px;padding:8px 12px;
+  background:var(--panel-2,#161618);border-bottom:1px solid var(--line)}
+.cam-tile .cam-media{position:relative;aspect-ratio:16/10;max-height:58vh;flex:1;min-height:0;background:#000}
+.cam-tile .cam-media video,.cam-tile .cam-media img,
+.cam-tile .cam-media canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.cam-tile .cam-flip,.cam-tile .cam-remove{display:inline-flex;align-items:center;justify-content:center;
+  width:28px;height:28px;border-radius:8px;background:rgba(255,255,255,.06);border:1px solid var(--line);
+  cursor:pointer;color:var(--dim);padding:0;transition:all .15s ease}
+.cam-tile .cam-flip:hover{color:var(--text);border-color:var(--line-2);background:rgba(255,255,255,.12)}
+.cam-tile .cam-remove:hover{color:#f87171;border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.12)}
+.cam-tile .cam-foot{display:flex;align-items:center;gap:10px;padding:7px 12px;
+  background:var(--panel-2,#161618);border-top:1px solid var(--line);font-size:11px}
+.cam-tile .cam-state{font-weight:700;letter-spacing:.06em;color:var(--dim)}
+.cam-tile .cam-info{color:var(--dim);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cam-tile .cam-fps{font-family:Consolas,monospace;font-weight:700;color:var(--txt);margin-left:auto}
 .cam .cam-top{position:absolute;top:10px;left:12px;right:12px;display:flex;align-items:center;gap:8px;z-index:3}
 .cam-name{font-size:11.5px;font-weight:600;letter-spacing:.05em;text-shadow:0 1px 4px rgba(0,0,0,.8)}
 .live{display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:700;letter-spacing:.1em;
@@ -130,13 +149,13 @@ main{overflow-y:auto;padding:22px;display:flex;flex-direction:column;gap:16px}
 
 /* buttons */
 .btn{border:1px solid var(--line);border-radius:10px;padding:12px 26px;
+
   font-weight:700;font-size:14px;cursor:pointer;color:var(--txt);
   background:var(--panel-2);transition:all .18s ease}
-.btn:hover:not(:disabled){padding:13px 30px;background:var(--card3,#232326);border-color:var(--line-2)}
-.btn:active:not(:disabled){padding:11px 24px}
-.btn:disabled{opacity:.35;cursor:not-allowed;padding:12px 26px}
+.btn:hover:not(:disabled){background:var(--card3,#232326);border-color:var(--line-2)}
+.btn:disabled{opacity:.35;cursor:not-allowed}
 .btn.teal{background:#fff;border-color:#fff;color:#0c0c0e}
-.btn.teal:hover:not(:disabled){background:#e5e5e5;padding:13px 30px}
+.btn.teal:hover:not(:disabled){background:#e5e5e5}
 .row{display:flex;gap:12px;flex-wrap:wrap}
 
 /* panels (right col) */
@@ -169,6 +188,48 @@ button.wide{width:100%;margin-top:8px;padding:9px;font-size:12px;font-weight:600
   border-radius:9px;border:1px solid var(--line);background:var(--panel-2);color:var(--text);cursor:pointer}
 button.wide:hover{border-color:var(--line-2);background:var(--card3,#232326)}
 .state-dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:8px}
+
+/* ── mobile / tablet ─────────────────────────────────────────── */
+@media (max-width: 900px){
+  body{overflow:auto}
+  .app{height:auto;min-height:100vh;display:block}
+  header{position:sticky;top:0;z-index:20;height:54px;padding:0 14px;gap:10px}
+  .logo{font-size:13px;letter-spacing:.08em}
+  .logo-mark{height:28px}
+  .crumb{display:none}
+  .clock{font-size:11px}
+  .clock .dot{display:none}
+  .pill{margin-left:0 !important;font-size:11px}
+
+  .app-inner{display:block !important;height:auto !important}
+  main{padding:14px;gap:12px;overflow:visible}
+  aside{border-right:none;border-top:1px solid var(--line);padding:16px 14px 40px;overflow:visible}
+
+  .controls{gap:7px}
+  .chip{padding:7px 12px;font-size:11px}
+
+  .stats{grid-template-columns:repeat(2,1fr);gap:10px}
+  .stat{padding:12px 14px}
+  .stat .value{font-size:22px;margin-top:5px}
+  .stat .delta{display:none}
+
+  .row{gap:8px}
+  .btn{flex:1 1 auto;padding:12px 14px;font-size:13px;text-align:center}
+
+  .cam-grid{grid-template-columns:1fr;gap:12px}
+  .cam-tile .cam-media{aspect-ratio:4/3;max-height:none}
+  .cam-tile .cam-head{padding:7px 10px;gap:8px}
+  .cam-tile .cam-info{display:none}
+
+  /* controls stay reachable above the grid on small screens */
+  .row.controls-row{position:sticky;top:54px;z-index:15;
+    background:var(--bg);padding:10px 0;margin-bottom:-6px}
+}
+@media (max-width: 420px){
+  .stats{grid-template-columns:repeat(2,1fr)}
+  .btn{font-size:12px;padding:11px 10px}
+  .chip{font-size:10px;padding:6px 10px}
+}
 </style>
 </head>
 <body>
@@ -182,7 +243,7 @@ button.wide:hover{border-color:var(--line-2);background:var(--card3,#232326)}
     </div>
     <div class="crumb">/ <b>Elder Monitoring</b></div>
     <div class="hspace"></div>
-    <div class="clock"><span class="dot"></span><span id="clock">--:--:--</span>&nbsp;· SYSTEM ONLINE</div>
+    <div class="clock"><span class="dot"></span><span id="clock">--:--:--</span></div>
     <div class="pill" id="connPill" style="margin-left:12px">● OFFLINE</div>
   </header>
 
@@ -212,21 +273,20 @@ button.wide:hover{border-color:var(--line-2);background:var(--card3,#232326)}
           <div class="delta" id="deltaAlerts">no unresolved alerts</div>
         </div>
         <div class="stat">
-          <div class="label">Total FPS</div>
-          <div class="value" id="tileFps">0</div>
-          <div class="delta">combined analysis rate</div>
+          <div class="label">Active For</div>
+          <div class="value" id="tileActive">0:00</div>
+          <div class="delta" id="deltaActive">monitoring session time</div>
         </div>
+      </div>
+
+      <div class="row controls-row">
+        <button class="btn teal" id="btnStart">▶ Start watching</button>
+        <button class="btn" id="btnStop" disabled>■ Stop</button>
+        <button class="btn" id="btnAck" disabled>✓ All clear</button>
       </div>
 
       <!-- multi-camera grid -->
       <div id="camGrid" class="cam-grid"></div>
-
-      <div class="row">
-        <button class="btn teal" id="btnStart">▶ Start watching</button>
-        <button class="btn" id="btnStop" disabled>■ Stop</button>
-        <button class="btn" id="btnAck" disabled>✓ All clear</button>
-        <button class="btn" id="btnZone" disabled>⛳ Mark rest zone</button>
-      </div>
 
       <div class="row" style="align-items:center">
         <span class="state-dot" id="stateDot" style="width:9px;height:9px;border-radius:50%;background:var(--dim);display:inline-block"></span>
@@ -285,12 +345,6 @@ button.wide:hover{border-color:var(--line-2);background:var(--card3,#232326)}
         <label style="display:flex;align-items:center;gap:8px;margin-top:8px">
           <input type="checkbox" id="useSiren" checked style="width:auto"> Play alarm during test
         </label>
-      </div>
-
-      <div class="group">
-        <div class="group-title">REST ZONES</div>
-        <div id="zoneList" style="font-size:12px;color:var(--dim)">None marked yet.</div>
-        <button class="wide" id="btnClearZones" style="width:100%;margin-top:8px">🗑 Clear all zones</button>
       </div>
 
       <div style="color:var(--dim);font-size:10px;margin-top:12px">

@@ -1,6 +1,6 @@
 /* TuAI Watch — browser edition (multi-camera).
  * Port of the Python alert engine: body tracking (MediaPipe Pose JS),
- * per-camera stillness monitors with rest zones, consciousness tests,
+ * per-camera stillness monitors, consciousness tests,
  * Telegram alerts. Multiple camera feeds render as a grid, each with its
  * own independent AI pipeline and labeled alerts.
  * Everything runs on-device in this browser. No server, no uploads
@@ -17,7 +17,6 @@ const DEFAULTS = {
   testDuration: 12,
   sceneInterval: 60,
   useSiren: true,
-  restZones: [],      // global: normalised 0..1 rectangles applied per camera
   cameras: [],        // [{name, mode, deviceId, relayUrl}]
 };
 function loadCfg() {
@@ -155,13 +154,6 @@ function analyseBody(lm, prev) {
   }
 
   return { present: true, posture, angle, centre, bbox, landmarks: smoothed, motion };
-}
-
-// ── rest zones ──────────────────────────────────────────────────────────────
-function inRestZone(centre) {
-  return CFG.restZones.some(z =>
-    centre && centre.x >= z.x && centre.x <= z.x + z.w &&
-            centre.y >= z.y && centre.y <= z.y + z.h);
 }
 
 function isNight() {
@@ -304,7 +296,7 @@ class CameraFeed {
     this.people = 0;
     this.fps = 0; this.fpsFrames = 0; this.fpsWindow = performance.now();
     this.lastPose = 0; this.lastDom = 0;
-    this.stillSince = null; this._stillWasInRest = false; this.inRestZone = false;
+    this.stillSince = null;
     this.abnormalSince = null;
     this.testStarted = null; this.testReason = ""; this.reactionFrames = 0;
     this.alerted = false; this.lastAlertAt = 0;
@@ -319,8 +311,20 @@ class CameraFeed {
       <div class="cam-head">
         <span class="cam-name">${this.name}</span>
         <span class="badge" id="badge-${this.index}">● OFFLINE</span>
-        <button class="cam-flip" data-idx="${this.index}" title="Flip front/back camera">🔄</button>
-        <button class="cam-remove" data-idx="${this.index}" title="Remove">✕</button>
+        <button class="cam-flip" data-idx="${this.index}" title="Flip front/back camera">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+        <button class="cam-remove" data-idx="${this.index}" title="Remove camera">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
       </div>
       <div class="cam-media">
         <video class="cam-video" autoplay muted playsinline style="display:none"></video>
@@ -330,6 +334,7 @@ class CameraFeed {
       <div class="cam-foot">
         <span class="cam-state">IDLE</span>
         <span class="cam-info">—</span>
+        <span class="cam-fps" id="fps-${this.index}">0 fps</span>
       </div>`;
     parent.appendChild(tile);
     this.tile = tile;
@@ -337,6 +342,16 @@ class CameraFeed {
     this.relayImg = tile.querySelector(".cam-relay");
     this.hud = tile.querySelector(".cam-hud");
     this.hudCtx = this.hud.getContext("2d");
+    // clear the stale OFFLINE badge the moment a stream starts loading
+    this.relayImg.addEventListener("load", () => {
+      this.relayImg._lastFrame = Date.now();
+      if (this.running && (this.state === "IDLE" || !this.state))
+        this.setState("WATCHING", "Stream connected.");
+    });
+    this.video.addEventListener("playing", () => {
+      if (this.running && (this.state === "IDLE" || !this.state))
+        this.setState("WATCHING", "Stream connected.");
+    });
     tile.querySelector(".cam-remove").addEventListener("click", () => removeFeed(this.index));
     tile.querySelector(".cam-flip").addEventListener("click", async () => {
       await this.flipCamera();
@@ -357,6 +372,16 @@ class CameraFeed {
     this.relayImg.src = "";
   }
 
+  // Accepts either a full stream URL (IP Webcam ".../video", MJPEG ".../stream.jpg",
+  // or any URL already ending in a stream path) or a relay base URL (gets /stream appended).
+  resolveStreamUrl() {
+    let url = this.relayUrl.trim().replace(/\/+$/, "");
+    if (/\/(video|stream|videofeed|mjpeg|stream\.jpg|mjpg)$/i.test(url)) {
+      return url + "?t=" + Date.now();
+    }
+    return url + "/stream?t=" + Date.now();
+  }
+
   async start() {
     if (this.mode === "cctv") {
       if (!this.relayUrl) {
@@ -364,7 +389,30 @@ class CameraFeed {
         logEvent("error", this.name, "No relay URL configured.");
         return false;
       }
-      this.relayImg.src = this.relayUrl + "/stream?t=" + Date.now();
+      // If no stream path was given, probe the common MJPEG endpoints and
+      // use the first one that responds (IP Webcam: /video, relay: /stream).
+      if (/\/(video|stream|videofeed|mjpeg|stream\.jpg|mjpg)$/i.test(
+            this.relayUrl.trim().replace(/\/+$/, ""))) {
+        this.relayImg.src = this.resolveStreamUrl();
+      } else {
+        const base = this.relayUrl.trim().replace(/\/+$/, "");
+        let found = null;
+        for (const path of ["/video", "/stream"]) {
+          try {
+            const probe = await fetch(base + path, { method: "GET", signal: AbortSignal.timeout(4000) });
+            if (probe.ok) { found = base + path; break; }
+          } catch (e) { /* next */ }
+        }
+        if (found) {
+          this.relayUrl = found;
+          this.relayImg.src = found + "?t=" + Date.now();
+        } else {
+          this.relayImg.src = base + "/stream?t=" + Date.now();
+        }
+      }
+      this.video.style.display = "none";
+      this.relayImg.style.display = "block";
+      this.setState("WATCHING", "Connecting to stream…");
       this.video.style.display = "none";
       this.relayImg.style.display = "block";
     } else {
@@ -453,6 +501,36 @@ class CameraFeed {
     badge.style.color = color;
   }
 
+  // badge must always reflect stream health, even if the engine stalled.
+  // Runs once a second from updateGlobalTiles.
+  refreshBadge() {
+    if (!this.tile || !this.running) return;
+    const badge = this.tile.querySelector(".badge");
+    let live = false;
+    if (this.mode === "cctv") {
+      // consider a MJPEG stream live if a frame arrived in the last 5s
+      live = this.relayImg.complete && this.relayImg.naturalWidth > 0 &&
+             (Date.now() - (this.relayImg._lastFrame || 0) < 5000);
+    } else {
+      live = this.video.readyState >= 2 && !this.video.paused;
+    }
+    if (!live) {
+      if (!badge.dataset.offline) {
+        badge.dataset.offline = "1";
+        badge.textContent = "● OFFLINE";
+        badge.style.color = "var(--dim)";
+        this.state = "IDLE";
+      }
+      return;
+    }
+    delete badge.dataset.offline;
+    // stream is live — never show OFFLINE; restore engine state if badge was stuck
+    if (badge.textContent.includes("OFFLINE")) {
+      this.setState(this.state === "IDLE" ? "WATCHING" : this.state,
+        "Stream connected.");
+    }
+  }
+
   // ── per-camera engine tick (ported from engine.py) ──
   engineTick(body, now) {
     const night = isNight();
@@ -462,19 +540,19 @@ class CameraFeed {
       this.stillSince = null;
       this.abnormalSince = null;
       if (this.state === "TESTING") { this.runTest(null, now); return; }
-      if (this.state !== "ALERTED") this.setState("IDLE");
+      if (this.state === "ALERTED") return;
+      // stream is live, just no skeleton visible — distinct from offline
+      this.setState("WATCHING",
+        this.people === 0 ? "Live — no person detected" : "");
       return;
     }
 
     this.posture = body.posture;
     this.bodyAngle = body.angle;
-    this.inRestZone = inRestZone(body.centre);
 
     const moving = body.motion > 0.004;
     if (!moving) {
-      if (this.stillSince === null || this.inRestZone !== this._stillWasInRest)
-        this.stillSince = now;
-      this._stillWasInRest = this.inRestZone;
+      if (this.stillSince === null) this.stillSince = now;
     } else {
       this.stillSince = null;
     }
@@ -482,13 +560,13 @@ class CameraFeed {
     const threshold = night ? CFG.nightSeconds : CFG.stillSeconds;
 
     const abnormal = body.posture === "LYING" || body.posture === "BENT";
-    if (abnormal && !this.inRestZone) {
+    if (abnormal) {
       if (this.abnormalSince === null) this.abnormalSince = now;
     } else {
       this.abnormalSince = null;
     }
     const bentFor = this.abnormalSince ? (now - this.abnormalSince) / 1000 : 0;
-    const stillAlert = !this.inRestZone && !moving && stillFor >= threshold;
+    const stillAlert = !moving && stillFor >= threshold;
     const verdict = this.sceneVerdict;
 
     if (this.state === "ALERTED") {
@@ -505,13 +583,13 @@ class CameraFeed {
     let suspicious = false, reason = "";
     if (stillAlert) {
       suspicious = true;
-      reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s outside any rest zone`;
-    } else if (body.posture === "LYING" && !this.inRestZone && bentFor >= 5) {
+      reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s`;
+    } else if (body.posture === "LYING" && bentFor >= 5) {
       suspicious = true;
-      reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°) outside any rest zone`;
-    } else if (body.posture === "BENT" && !this.inRestZone && bentFor >= 15) {
+      reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°)`;
+    } else if (body.posture === "BENT" && bentFor >= 15) {
       suspicious = true;
-      reason = `Slumped posture held ${Math.round(bentFor)}s outside any rest zone`;
+      reason = `Slumped posture held ${Math.round(bentFor)}s`;
     }
 
     if (verdict && Date.now() - this.lastSceneCheck < 35000) {
@@ -531,11 +609,10 @@ class CameraFeed {
 
     if (suspicious) { this.beginTest(reason, verdict); return; }
 
-    if (this.inRestZone && !moving && body.posture !== "LYING") {
-      this.setState("SLEEPING", "Resting in a marked zone");
+    if (!moving && body.posture === "LYING") {
+      this.setState("SLEEPING", "Resting — lying down");
     } else {
-      this.setState("WATCHING", moving ? "" :
-        `Still for ${Math.floor(stillFor)}s` + (this.inRestZone ? " (rest zone)" : ""));
+      this.setState("WATCHING", moving ? "" : `Still for ${Math.floor(stillFor)}s`);
     }
   }
 
@@ -690,8 +767,6 @@ class CameraFeed {
 
     // engine tick per body
     for (const b of this.bodies) this.engineTick(b, now);
-    if (!this.bodies.length && this.state !== "IDLE" && this.state !== "ALERTED")
-      this.setState("IDLE");
 
     this.drawHud();
   }
@@ -771,8 +846,8 @@ HARD RULES (never violate):
 - Respect her dignity: describe "a person lying on the floor", not "she is sprawled". Frame every judgement as "checking in", not surveillance.
 
 SLEEP vs FAINT:
-- Sleep is likely when: in a bed/rest zone, lying naturally, relaxed posture.
-- Faint/needs-check is likely when: sudden or unusual position, on the floor or in an unusual zone, unnatural posture, no sign of recovery.
+- Sleep is likely when: in a bed, lying naturally, relaxed posture.
+- Faint/needs-check is likely when: sudden or unusual position, on the floor, unnatural posture, no sign of recovery.
 - A person sitting still in a chair (TV, resting) is NOT a faint - use the chair exception and stay at OK or SUSPICIOUS, never EMERGENCY.
 - BEFORE answering EMERGENCY, actively verify the person NEEDS HELP. Run these checks and only answer EMERGENCY if the evidence is positive:
   1. POSITION: is the body somewhere a resting person would not choose? (floor, stairs, against furniture, half off a bed) Lying on a bed, sofa, bean bag, mattress or recliner is a CHOSEN resting place - never EMERGENCY by itself
@@ -788,7 +863,7 @@ Classify the scene as exactly one of:
 - "OK": visible and normal (sitting, standing, walking, watching TV...) or no person in view
 - "SLEEPING": asleep or resting in a normal resting place (bed, sofa, recliner)
 - "SUSPICIOUS": something looks wrong but may be innocent (slumped at a table, leaning oddly, motionless in an unusual posture or place)
-- "EMERGENCY": possible faint or fall - on the floor, half out of a bed, unnatural horizontal posture outside a rest zone, collapsed appearance
+- "EMERGENCY": possible faint or fall - on the floor, half out of a bed, unnatural horizontal posture, collapsed appearance
 
 Answer ONLY with JSON, no markdown:
 {"scene": "<max 12 words, dignified description of what you see>", "state": "OK|SLEEPING|SUSPICIOUS|EMERGENCY", "reason": "<max 15 words why>", "sleep_vs_faint": "sleep|faint|unclear"}`;
@@ -831,14 +906,25 @@ function globalLoop() {
 function updateGlobalTiles(now) {
   if (now - S.lastDom < 250) return;
   S.lastDom = now;
-  // fps tile shows the average across feeds
-  const totalFps = feeds.reduce((a, f) => a + f.fps, 0);
-  $("tileFps").textContent = Math.round(totalFps / Math.max(feeds.length, 1));
   // people detected across all feeds
   $("tilePeople").textContent = feeds.reduce((a, f) => a + f.people, 0);
   // active alerts
   $("tileAlerts").textContent = feeds.filter(f => f.state === "ALERTED").length;
   $("tileCameras").textContent = feeds.filter(f => f.running).length;
+  // session uptime (h:mm:ss or m:ss)
+  if (globalRunning && startAll.at) {
+    const s = Math.floor((now - startAll.at) / 1000);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    $("tileActive").textContent = h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+      : `${m}:${String(sec).padStart(2, "0")}`;
+  }
+  // per-camera fps in each tile footer
+  for (const f of feeds) {
+    const el = document.getElementById(`fps-${f.index}`);
+    if (el) el.textContent = f.running ? `${Math.round(f.fps)} fps` : "";
+    f.refreshBadge();
+  }
 }
 
 // ── session state S (compat with logEvent/alerts) ───────────────────────────
@@ -854,11 +940,30 @@ async function startAll() {
     return;
   }
   collectCfg();
-  for (const feed of feeds) await feed.start();
+  // rebuild every feed from current config so mode/URL changes take effect
+  for (const feed of feeds) feed.unmount();
+  feeds.length = 0;
+  CFG.cameras.forEach((cam, i) => addFeed(cam, i));
+  // start each camera with a hard timeout so one stuck feed (unanswered
+  // permission prompt, dead relay) can never freeze the whole startup
+  let started = 0;
+  for (const feed of feeds) {
+    try {
+      const ok = await Promise.race([
+        feed.start(),
+        new Promise(res => setTimeout(() => res(false), 12000)),
+      ]);
+      if (ok) started++;
+      else logEvent("error", feed.name, "Camera failed or timed out — skipped.");
+    } catch (e) {
+      logEvent("error", feed.name, "Camera start error: " + e.message);
+    }
+  }
   globalRunning = true;
+  startAll.at = performance.now();
+  $("btnStart").disabled = false;
   $("btnStop").disabled = false;
   $("btnAck").disabled = false;
-  $("btnZone").disabled = false;
   $("connPill").textContent = "● LIVE";
   $("connPill").style.color = "var(--good)";
   $("stateBanner").textContent = feeds.length
@@ -871,11 +976,12 @@ async function startAll() {
 
 function stopAll() {
   globalRunning = false;
+  startAll.at = null;
   for (const feed of feeds) feed.stop();
+  $("tileActive").textContent = "0:00";
   $("btnStart").disabled = false;
   $("btnStop").disabled = true;
   $("btnAck").disabled = true;
-  $("btnZone").disabled = true;
   $("connPill").textContent = "● OFFLINE";
   $("connPill").style.color = "var(--dim)";
   $("stateBanner").textContent = "Idle — press Start watching";
@@ -918,11 +1024,7 @@ function renderCamConfigList() {
       </div>
       <button class="btn" data-remove="${i}" style="width:100%;margin-top:6px;padding:7px;font-size:11px">🗑 Remove</button>`;
     list.appendChild(div);
-    div.querySelector("[data-remove]").addEventListener("click", () => {
-      CFG.cameras.splice(i, 1);
-      saveCfg(CFG); CFG = loadCfg();
-      renderCamConfigList();
-    });
+    div.querySelector("[data-remove]").addEventListener("click", () => removeFeed(i));
     div.querySelectorAll("[data-field]").forEach(inp => {
       inp.addEventListener("input", () => {
         CFG.cameras[i][inp.dataset.field] = inp.value;
@@ -948,21 +1050,7 @@ $("btnAddCam").addEventListener("click", () => {
   });
   saveCfg(CFG); CFG = loadCfg();
   renderCamConfigList();
-});
-$("btnZone").addEventListener("click", () => {
-  // mark rest zone at centre of the first running feed's view
-  const feed = feeds.find(f => f.running);
-  const centre = feed?.bodies?.[0]?.centre || { x: 0.5, y: 0.5 };
-  CFG.restZones.push({
-    name: `rest ${CFG.restZones.length + 1}`,
-    x: Math.max(centre.x - 0.15, 0), y: Math.max(centre.y - 0.2, 0),
-    w: 0.3, h: 0.4,
-  });
-  saveCfg(CFG); CFG = loadCfg();
-  renderZones();
-});
-$("btnClearZones").addEventListener("click", () => {
-  CFG.restZones = []; saveCfg(CFG); CFG = loadCfg(); renderZones();
+  addFeed(CFG.cameras[CFG.cameras.length - 1], CFG.cameras.length - 1);
 });
 $("btnTestMsg").addEventListener("click", async () => {
   collectCfg();
@@ -988,17 +1076,6 @@ $("btnFetchChats").addEventListener("click", async () => {
     alert("Detected chat ids: " + CFG.chatIds.join(", "));
   } catch (e) { alert("Failed: " + e.message); }
 });
-$("btnClearZones").addEventListener("click", () => {
-  CFG.restZones = []; saveCfg(CFG); CFG = loadCfg(); renderZones();
-});
-
-function renderZones() {
-  const el = $("zoneList");
-  el.textContent = CFG.restZones.length
-    ? CFG.restZones.map(z => z.name).join(", ") + " — marked."
-    : "None marked yet.";
-}
-$("btnZone").addEventListener("click", () => {}); // handled above; keep id valid
 
 function collectCfg() {
   CFG.botToken = $("botToken").value;
@@ -1014,8 +1091,16 @@ function collectCfg() {
   $("testDuration").value = CFG.testDuration; $("testVal").textContent = CFG.testDuration;
   $("sceneInterval").value = CFG.sceneInterval;
   $("sceneVal").textContent = CFG.sceneInterval;
-  renderZones();
   renderCamConfigList();
+  // build a grid tile for every configured camera
+  CFG.cameras.forEach((cam, i) => addFeed(cam, i));
+  // live clock in the header
+  const clockEl = $("clock");
+  const tickClock = () => {
+    clockEl.textContent = new Date().toLocaleTimeString([], { hour12: false });
+  };
+  tickClock();
+  setInterval(tickClock, 1000);
 })();
 
 // sliders — live labels + cfg
