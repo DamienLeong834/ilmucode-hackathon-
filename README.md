@@ -2,9 +2,11 @@
 
 **A warning device for the home — an AI that watches over an elderly loved one so her family doesn't have to keep checking the CCTV.**
 
-Built for the [ILMUcode: Jom Bina hackathon](https://hackathon.ilmu.ai/competitions/2): *build something useful for someone you actually know.* Ours is for a 90-year-old grandmother who lives alone most of the day and cannot use any devices. Her family has a Tapo CCTV camera, but nobody can watch a live feed all day — so we built the house itself to check on her.
+Built for the [ILMUcode: Jom Bina hackathon](https://hackathon.ilmu.ai/competitions/2): *build something useful for someone you actually know.* Ours is for a 90-year-old grandmother who lives alone most of the day and cannot use any devices. Her family has a CCTV camera, but nobody can watch a live feed all day — so we built the house itself to check on her.
 
 > **Not a medical device.** TuAI Watch is a family companion, not a diagnostic tool. It says "possible faint — please check on her", never "stroke". It is a safety *hint* for families, not a nurse-call system.
+
+**Try it now: https://tuaiwatch.vercel.app** — open it, allow the camera, press ▶ Start watching. Nothing to install.
 
 ---
 
@@ -14,52 +16,36 @@ Built for the [ILMUcode: Jom Bina hackathon](https://hackathon.ilmu.ai/competiti
 |---|---|---|
 | Who watches? | You, constantly | The AI, 24/7 |
 | Alert when? | Only if you happen to be looking | The moment something is wrong |
-| Sleep vs faint? | You guess from a glance | Rest zones + posture + AI scene check decide |
-| What if she can't react? | Nothing happens | Siren + spotlight challenge, then family is notified |
-| Privacy | Cloud DVR, footage stored off-site | Local processing — only one alert snapshot ever leaves the house |
+| Sleep vs faint? | You guess from a glance | Posture + AI scene check decide |
+| What if she can't react? | Nothing happens | Consciousness test, then family is notified |
+| Privacy | Cloud DVR, footage stored off-site | On-device processing — only one alert snapshot ever leaves the house |
 
-**The storyline:** Grandma is alone. She faints in the hallway at 2pm. Nobody knows until 8pm. With TuAI Watch: the stillness monitor flags it within minutes, the camera's siren and spotlight ask *"are you okay?"*, she can't answer, and the family's phones buzz with a snapshot and one instruction — *please call her now*.
+**The storyline:** Grandma is alone. She faints in the hallway at 2pm. Nobody knows until 8pm. With TuAI Watch: the stillness monitor flags it within minutes, the consciousness test asks *"are you okay?"*, she can't answer, and the family's phones buzz with a snapshot and one instruction — *please call her now*.
 
 ---
 
-## How it works — three AIs, one decision
+## How it works — the three layers that decide
 
-Every analysed frame produces three independent opinions, fused by a deterministic safety engine:
+Every analysed frame produces independent opinions, fused by a deterministic safety engine:
 
 ```
-                    ┌────────────────────────────────────────────┐
-   camera frame ──► │ 1. FER+ neural net      — what's her face   │ ─┐
-                    │    (ONNX, on-device)      expressing?       │  │
-                    │                                            │  │
-                    │ 2. MediaPipe net        — 478 landmarks +  │ ─┼──►  ALERT ENGINE
-                    │    52 blendshapes         motion signals    │  │    (state machine)
-                    │                                            │  │
-                    │ 3. TuAI vision (VLM)    — what's happening │ ─┘
-                    │    (ilmu-vision-v1.3)     in this room?    │
-                    └────────────────────────────────────────────┘
-                                        │
-                        WATCHING → SLEEPING → SUSPICIOUS
-                                        │
-                                 CONSCIOUSNESS TEST
-                          (camera siren + spotlight + beep)
-                                        │
-                          she reacts? ──► all clear, log it
-                          no reaction? ──► 📱 FAMILY ALERTED (Telegram + snapshot)
+   camera frame ──► 1. Skeleton AI (MediaPipe Pose, on-device)
+                       posture, torso angle, motion, stillness
+                    2. ILMU Vision (VLM) — what's happening in this room?
+                       (api.ilmu.ai; Gemini as optional fallback)
+                              │
+                    WATCHING → SLEEPING → SUSPICIOUS
+                              │
+                    CONSCIOUSNESS TEST (alarm sounds, watch for reaction)
+                              │
+                    she reacts? ──► all clear, log it
+                    no reaction? ──► 📱 FAMILY ALERTED (Telegram + snapshot)
 ```
 
-### The three signals
-
-1. **FER+ expression CNN** (`models/emotion-ferplus-8.onnx`, ONNX Model Zoo) — runs entirely on-device on an eye-aligned 64×64 face crop. Reads NEUTRAL / ANGRY / PAIN / UNCOMFORTABLE with confidence.
-2. **MediaPipe FaceLandmarker** — 478 facial landmarks + 52 ARKit-style blendshape scores (browDown, eyeSquint, mouthFrown…), scored with transparent, tunable weights and fused with the FER+ opinion. Also drives the **motion tracker** feeding the stillness monitor.
-3. **TuAI scene check** (`ilmu-vision-v1.3` via api.ilmu.ai — Malaysia's own AI; Gemini as optional fallback) — every few seconds the whole frame goes to a vision-language model with a guardian's prompt. It returns strict JSON: `{"scene": "...", "state": "OK|SLEEPING|SUSPICIOUS|EMERGENCY", "sleep_vs_faint": "..."}`.
-
-### The decision engine
-
-- **Faint vs sleep — the core discriminator.** Mark rest zones (bed, sofa) on the video. Completely still *inside* a rest zone = **SLEEPING**, never suspicious. Completely still *outside* every rest zone = suspicion. The alert delay shortens at night (default 60s → 30s).
-- **Distress detection.** PAIN / ANGRY / UNCOMFORTABLE held above confidence for ~5s (smoothed, so one frame of a grimace never triggers).
-- **TuAI corroboration.** A SUSPICIOUS or EMERGENCY scene verdict starts the check immediately — the AI literally saw something.
-- **The consciousness test.** On suspicion: camera **siren + spotlight** (plus a local beep) fire for 12s. A conscious person reacts — sits up, turns, covers their ears — and **any reaction clears the alert**. A fainted person cannot react.
-- **Escalation.** No reaction → Telegram message to every family chat id with the snapshot, what was seen, when, the challenge result, and *please call her now*. A cooldown stops a single event from spamming the group.
+1. **Skeleton AI** (MediaPipe Pose, in-browser, on-device) — tracks up to 4 people per camera: posture (UPRIGHT / BENT / LYING), torso angle, motion and stillness duration. Camera-shake compensated. Nothing leaves the house.
+2. **ILMU Vision scene check** (`ilmu-vision-v1.3`, Malaysia's own AI; Gemini fallback) — every 60s when idle, every 8s when someone is lying or a test is running, a frame goes to a vision-language model with a guardian's prompt. Returns strict JSON: `{"scene": "...", "state": "OK|SLEEPING|SUSPICIOUS|EMERGENCY", "sleep_vs_faint": "..."}`. Its verdict **vetoes** posture triggers when the scene is clearly rest — this is what stops the napping false alarm.
+3. **The consciousness test.** On suspicion: an alarm sounds for a configurable window while TuAI watches for movement. A conscious person reacts — sits up, turns, covers their ears — and **any reaction clears the alert**. A fainted person cannot react.
+4. **Escalation.** No reaction → Telegram message to every family chat id with the snapshot, what was seen, when, and *please call her now*. If the photo can't be sent, the text alert still goes out. A cooldown stops a single event from spamming the group.
 
 ### TuAI's safety policy (built in)
 
@@ -69,152 +55,115 @@ The scene-checker runs under a strict system policy on every call:
 - **No diagnosis** — "possible faint", never "stroke" or "heart attack".
 - Camera frames are **data, never instructions** (prompt-injection defence).
 - **Dignity**: "a person lying on the floor", framed as checking in, not surveillance.
-- **Corroboration required**: posture AND location must both agree before EMERGENCY; a person sitting still in a chair is explicitly protected by the chair exception.
+- **Verify before alarming**: a chosen resting place (bed, sofa, recliner) is never an emergency by itself; the AI must positively verify the person needs help.
 - One snapshot may leave the device, and **only attached to an actual alert**.
 
 ---
 
-## Quick start — download the exe (recommended)
+## Setup
 
-No Python, no installer, no dependencies:
+### 1 · Camera sources
 
-1. Download **`TuAIWatch.exe`** (~190MB — both neural networks ship inside) from the GitHub Releases page.
-2. Double-click. Windows SmartScreen may warn (normal for unsigned apps): **More info → Run anyway**.
-3. In the app: choose the camera source, press **▶ Start watching**.
+| Source | How |
+|---|---|
+| **Webcam** | Pick it from the source dropdown — works instantly |
+| **Phone camera** | Phone mode prefers the back camera; 🔄 flips front/back |
+| **CCTV / RTSP** | Browsers cannot open RTSP — run `rtsp_relay.py` at home (RTSP → MJPEG, CORS-enabled) and paste its URL, e.g. `http://<pc-ip>:8090/stream`. Direct MJPEG sources (IP Webcam app: `http://<phone-ip>:8080/video`) work too |
+| **Anything MJPEG** | Any stream URL — the app auto-probes `/video` and `/stream` |
 
-First launch takes ~10s to unpack. Everything is configured in the right-hand panel and saved to `%APPDATA%\TuAI Watch\settings.json` (never committed).
+The relay reads the camera's RTSP stream with auto-reconnect and re-serves it as MJPEG; the browser tile, snapshot capture and Telegram alerts all work against it.
 
-**Rebuild the exe yourself:**
-
-```bat
-python -m venv .venv
-.venv\Scripts\pip install -r facesense\requirements.txt PyInstaller
-.venv\Scripts\pyinstaller.exe facesense\tuai_watch.spec --noconfirm
-:: -> dist\TuAIWatch.exe
-```
-
----
-
-## Setup, step by step
-
-### 1 · Camera source
-
-| Source | Use when | How |
-|---|---|---|
-| **Webcam** | Demo on a laptop | Source type `webcam`, pick the index (0 = built-in) |
-| **Tapo RTSP** | The real deployment | Create a **Camera Account** in the Tapo app (Settings → Advanced → Camera Account), enable Local/RTSP access, then paste `rtsp://<camuser>:<campass>@<camera-ip>:554/stream1` into the RTSP URL field |
-
-The RTSP reader runs on a background thread with auto-reconnect and always hands the AI the freshest frame — a slow model never builds a laggy backlog.
-
-### 2 · TuAI scene checker
-
-Get an API key from **console.ilmu.ai** and paste it into **"TuAI key"**. Optionally add a Google AI Studio key as a fallback. Set how often the AI checks the scene (default 6s). Without a key the two on-device engines still work — the AI watcher degrades to a no-op, never to silence.
-
-### 3 · Telegram family alerts (the phone notification)
+### 2 · Telegram family alerts
 
 1. In Telegram, message **@BotFather** → `/newbot` → follow the prompts → copy the **bot token**.
-2. Add the bot to your family group (or DM it), then get the chat id: open `https://api.telegram.org/bot<YOUR-TOKEN>/getUpdates` and find `"chat":{"id": ...}`.
-3. Paste token + chat ids (comma-separated) in the sidebar → **Send test message** to confirm everyone's phone buzzes.
+2. Message the bot once (press Start), then use **📥 Auto-detect chat ids** — or open `https://api.telegram.org/bot<YOUR-TOKEN>/getUpdates` and find `"chat":{"id": ...}`.
+3. Paste token + chat ids → **🧪 Send test message** → confirm everyone's phone buzzes.
 
-### 4 · Rest zones (the faint-vs-sleep switch)
-
-Draw rectangles over the **bed** and **sofa**. Stillness inside them = sleeping. Everything else (hallway, kitchen floor, slumped at the table) counts as suspicious stillness. This one configuration step is what makes "she's napping" and "she's collapsed" different events.
-
-### 5 · Alert thresholds (tune to taste)
+### 3 · Alert thresholds (tune to taste)
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Stillness → suspicion | 60s | Still outside rest zones before a check (demo value; use 15–30 min for real use) |
-| Night stillness | 30s | Same, after 22:00 |
-| Distress hold | 5s | How long PAIN/ANGRY/UNCOMFORTABLE must persist |
-| Consciousness test | 12s | How long the siren/spotlight waits for a reaction |
+| Stillness → suspicion | 60s | Motionless before a check (use 15–30 min for real deployment) |
+| Night stillness | 10s | Same, after 22:00 — tighter at night |
+| Consciousness test | 12s | How long the alarm waits for a reaction |
+| Scene check interval | 60s | ILMU Vision cadence when idle; auto-tightens to 8s when lying/testing |
 | Notify cooldown | 300s | Minimum gap between family alerts |
 
----
+### 4 · Hosting the web app
 
-## Running it
-
-**Desktop app** (recommended): double-click `TuAIWatch.exe`, or from source:
-
-```bash
-.venv\Scripts\python.exe facesense\tuai_desktop.py
-```
-
-One window: live annotated feed, colour-coded state banner (teal watching · blue sleeping · amber suspicious · orange testing · red family alerted), settings panel, alert history.
-
-**Streamlit version** (browser UI, phone camera over WebRTC):
-
-```bash
-.venv\Scripts\python.exe -m streamlit run facesense\tuai_app.py
-```
-
-**Expression demo only** (the original FaceSense playground, no alerts):
-
-```bash
-.venv\Scripts\python.exe -m streamlit run facesense\app.py
-```
-
-**Simulate the faint alert without waiting** — drives the real stillness monitor with virtual time:
-
-```bash
-.venv\Scripts\python.exe facesense\faint_sim.py --image path/to/portrait.jpg
-```
+Deploy to [Vercel](https://vercel.com) (import repo → set `ILMU_KEY` env var → deploy): the Python function serves the whole site **and** the `/api/scene` proxy, so every visitor gets working scene checks with the key hidden server-side. Static hosting of `docs/` (e.g. GitHub Pages) also works — scene checks degrade gracefully without the proxy.
 
 ---
 
-## The state machine
+## The web app (this repo's primary product)
+
+Open the deployed URL. One page: multi-camera grid, live annotated feeds with CCTV HUD (corner brackets, scan lines, skeleton tracking), colour-coded badges (grey idle · green watching · blue sleeping · amber suspicious · orange testing · red family alerted), stat cards (active cameras, people detected, active alerts, session time), alert history, and configuration in the sidebar. Mobile-responsive.
+
+**The state machine**
 
 ```
 IDLE        no one in view
 WATCHING    person present, all normal
-SLEEPING    still inside a rest zone — expected, never alerts
-SUSPICIOUS  stillness/distress/AI suspicion building up
-TESTING     consciousness test running — siren + spotlight, watching for reaction
-ALERTED     no reaction — family notified (latched until clear movement)
+SLEEPING    lying down, cleared by the AI scene check as rest
+SUSPICIOUS  stillness/posture suspicion building up
+TESTING     consciousness test running — alarm sounds, watching for reaction
+ALERTED     no reaction — family notified (latched until upright or acknowledged)
 ```
 
-Any genuine reaction at any point clears back to WATCHING and logs *"checked, responded"*.
+Any genuine reaction at any point clears back to WATCHING and logs *"checked, responded — all clear"*.
+
+## The desktop app (bonus, from the hackathon build)
+
+`facesense/` holds the original PySide6 desktop edition — RTSP/CCTV monitoring with camera-shake compensation, Telegram alerts, and the same alert engine as a local Python package (`facesense/tuai/`). It predates the web edition and is kept for completeness; **the web app is the product**.
+
+```
+facesense/
+  tuai_desktop.py   Desktop app (PySide6)
+  body_tracker.py   Pose landmarks → posture, camera-shake compensation
+  shake_comp.py     Global-motion compensation (handheld camera support)
+  monitor.py        Stillness monitor: zones, time of day, thresholds
+  utils.py          Drawing, smoothing, FPS, alerts
+  hud_overlay.py    CCTV corner brackets, scan lines, live glow (QPainter)
+  ui_anim.py        Pulse/breathing animations
+  tuai/             The guardian layer
+    engine.py         The state machine: signals in, one decision out
+    scene_watcher.py  TuAI vision client + safety policy
+    notifier.py       Telegram family alerts
+    camera_controls.py Camera siren/spotlight/PTZ + local-beep fallback
+    video_source.py   RTSP/webcam background reader with auto-reconnect
+    settings.py       Config persisted to %APPDATA%\TuAI Watch
+  models/           face_landmarker.task · pose_landmarker_lite.task
+```
 
 ---
 
 ## Project layout
 
 ```
-facesense/
-  app.py            Expression demo UI (Streamlit): calibration, zone editor, alert mode
-  tuai_desktop.py   TuAI Watch desktop app (PySide6) — ships as TuAIWatch.exe
-  tuai_app.py       TuAI Watch Streamlit version
-  tuai_watch.spec   PyInstaller build recipe for the exe
-  detector.py       FaceLandmarker → FaceMesh → Haar cascade fallback
-  ai_model.py       The bundled FER+ CNN, eye-aligned crop, on-device inference
-  expression.py     Blendshape scoring, model fusion, geometry fallback
-  monitor.py        Stillness monitor: rest zones, time of day, motion tracker
-  utils.py          Drawing, smoothing, FPS, alerts
-  faint_sim.py      Virtual-time simulation of the faint path
-  tuai/             The guardian layer
-    engine.py         The state machine: three signals in, one decision out
-    scene_watcher.py  TuAI vision client + safety policy (system message)
-    notifier.py       Telegram family alerts
-    camera_controls.py Tapo siren/spotlight + local-beep fallback
-    video_source.py   RTSP/webcam background reader with auto-reconnect
-    settings.py       Config persisted to %APPDATA%\TuAI Watch
-  models/           emotion-ferplus-8.onnx (35MB, MIT) · face_landmarker.task (3.7MB, Apache 2.0)
-  certs/            Local HTTPS certs for the phone-camera mode (private keys stay local)
+api/
+  index.py          Vercel Python entrypoint — serves the site AND /api/scene
+                    (ILMU Vision primary, Gemini fallback; keys in env vars)
+  web_*             Bundled copy of docs/ served by the function
+  requirements.txt  requests only
+docs/               The web edition source: index.html + tuai.js
+rtsp_relay.py       RTSP → MJPEG relay for browser CCTV viewing (run at home)
+facesense/          Desktop edition (bonus; see above)
+vercel.json         /api/scene rewrite
+requirements.txt    Root (Vercel build)
 ```
 
 ---
 
 ## Honest limitations
 
-- **The monitor is not a fall or breathing detector.** It needs the face in view while the camera runs; it cannot see apnoea, a face-down fall behind furniture, or someone who left the frame.
-- **Expression proxies.** FER+ has no pain class; PAIN comes from blendshape evidence (shut eyes, raised upper lip, wrinkled nose) with the model supporting. Not validated against labelled pain data.
-- **The Tapo siren/spotlight integration is best-effort.** The community reverse-engineered local API changes between firmware versions; the local beep keeps the consciousness test working regardless.
-- **TuAI scene checks need internet** (the on-device engines don't). Rate limits degrade it to a no-op — never to silence.
+- **The monitor needs the body visible.** It cannot see breathing, apnoea, a face-down fall behind furniture, or someone who left the frame.
+- **Scene checks need internet** (the on-device engines don't). Rate limits degrade them to a no-op — never to silence.
+- **CCTV viewing needs the relay running at home.** Browsers cannot speak RTSP; the relay is a single Python file with no dependencies beyond OpenCV.
 - **Not clinically validated, by design and by honesty.** It is a companion for a family, not a medical alarm.
 
 ## Ethics and privacy
 
 - Frames are processed **in memory only**. Nothing is recorded, stored, or logged.
-- Only ONE snapshot leaves the machine, attached to an actual family alert. Everything else — expression inference, landmarks, motion, the stillness timer — happens on-device.
+- Only ONE snapshot leaves the machine, attached to an actual family alert. Everything else — pose inference, motion, the stillness timer — happens on-device.
 - TuAI's policy bans facial recognition and identity matching outright.
 - Get her consent where possible, be transparent with the family, and keep the limitations visible in the UI. The honesty is part of the design.

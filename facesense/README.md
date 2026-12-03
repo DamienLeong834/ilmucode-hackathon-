@@ -10,71 +10,15 @@ Built for the [ILMUcode: Jom Bina hackathon](https://hackathon.ilmu.ai/competiti
 
 ## 🌐 Live URL
 
-The Streamlit version of TuAI Watch is deployed and accessible from any browser:
+The web edition is the primary product:
 
-**Live now:** `https://damienleong834.github.io/TuAI-Watch/` — the full monitoring
-app as a browser page (GitHub Pages). Runs the body-tracking AI in the browser,
-no install, works on phones. Backups: `https://tuaiwatch.streamlit.app` and the
-desktop exe (full-fidelity: Tapo RTSP, siren/spotlight, HUD).
+**Live now:** `https://tuaiwatch.vercel.app` — the full monitoring app as a
+browser page. Runs the skeleton AI in the browser (on-device), ILMU Vision
+scene checks via a server-side proxy, and Telegram alerts. No install, works
+on phones.
 
-**How the live link is served:** the desktop app runs locally (full 2K camera feed,
-all AI on-device) and `cloudflared` exposes it publicly. `Start-TuAI-Watch-Live.bat`
-(on the developer's desktop) relaunches both if ever needed; the current URL is in
-`TuAI-Watch-URL.txt`.
-
-The cloud instance runs the full monitoring stack: body tracking, stillness monitoring,
-Telegram alerts. On a cloud server there is no physical webcam, so use
-**Upload image** mode or connect the Tapo RTSP URL. The desktop exe remains the
-full-fidelity deployment (camera access, siren, local beeps).
-
----
-
-## Quick start (5 minutes, zero cost — no AI API needed)
-
-The app works **completely offline** with its built-in body-tracking AI. The optional TuAI scene checker needs a key, but start without it.
-
-### Step 1 — Download and run
-
-1. Download **`TuAIWatch.exe`** from the [Releases page](../../releases) (~200MB — the neural networks ship inside)
-2. Double-click it. Windows SmartScreen will warn (normal for unsigned apps): click **More info → Run anyway**
-3. The app opens. First launch takes ~10 seconds to unpack — be patient, don't double-click twice
-
-### Step 2 — Choose your camera
-
-In the right panel, under **Camera**:
-
-| Option | How |
-|---|---|
-| **Built-in webcam** | Source type `webcam`, Webcam index `0` — works immediately |
-| **Phone as webcam** | Two apps work — pick one:
-• **[ASUS GlideX](https://www.glidex.us/)** (Asus laptops): install on phone + PC, start **Webcam** mode, set Webcam index `1`. USB cable = 30fps, Wi-Fi = ~1–15fps
-• **[DroidCam](https://www.dev47apps.com/)** (any Android/iPhone + any PC): install on both, connect over Wi-Fi or USB, set Webcam index to the DroidCam source (`0` or `1`). USB = 25–30fps, Wi-Fi = 15–25fps |
-| **Tapo CCTV camera** | See [Step 5](#step-5--tapo-cctv-camera-optional) below |
-
-Press **▶ Start** — you'll see your live feed with the CCTV-style overlay (corner brackets, scan lines) and a body-tracking box that locks onto any person.
-
-### Step 3 — Tell it where resting is normal (important!)
-
-This single step is what makes "sleeping" different from "fainted":
-
-1. Sit or lie where grandma normally rests (the sofa, the bed — or point the camera there)
-2. Click **⛳ Mark current spot as rest zone** in the Configuration panel
-3. Repeat for each resting place
-
-**Stillness inside a rest zone = sleeping (never alerts). Stillness outside = suspicion.** Do this before leaving it running.
-
-### Step 4 — Get alerts on your phone (Telegram, free)
-
-1. In Telegram, message **@BotFather** → `/newbot` → name it → copy the **bot token** it gives you
-2. Open a chat with your new bot and press **Start**, then send any message (e.g. "hi")
-3. Visit `https://api.telegram.org/bot<YOUR-TOKEN>/getUpdates` in a browser and find `"chat":{"id": 123456789}` — that number is your **chat id**
-4. In the app's Configuration panel: paste the **Bot token** and the **Chat id** → **Save settings** → press **🧪 Send test message** → your phone should buzz
-
-**Family group:** add the bot to your family group chat, send a message there, get the group's chat id the same way, and add it too (comma-separated). Everyone in the group gets every alert.
-
-### What the app does from here
-
-It watches continuously. When something abnormal happens — a body lying still outside the rest zones, a slumped posture held too long, or the AI seeing a collapse — it runs the **consciousness check**: siren/spotlight if the camera supports it, beeps from the PC otherwise. **If the person reacts, it stands down. If not, your phone gets a Telegram message with the camera snapshot and what happened.**
+This desktop edition (`facesense/`) is the original hackathon build, kept as a
+bonus: native RTSP, PySide6 UI, camera controls. **The web app is the product.**
 
 ---
 
@@ -164,7 +108,7 @@ ALERTED     no reaction — family notified (latched until upright / acknowledge
 
 ## Setup checklist (print this for the family)
 
-- [ ] Download `TuAIWatch.exe`, run it (SmartScreen: More info → Run anyway)
+- [ ] Run from source: `.venv\Scripts\python.exe facesense	uai_desktop.py` (see Building from source below)
 - [ ] Pick camera: webcam `0`, phone via GlideX/DroidCam (`1`), or Tapo RTSP URL
 - [ ] **Mark rest zones** where sleeping is normal (bed, sofa)
 - [ ] Telegram bot: token + chat ids in Configuration → Send test message → phone buzzes
@@ -230,10 +174,7 @@ facesense/
   shake_comp.py       Global-motion compensation (handheld camera support)
   hud_overlay.py      CCTV corner brackets, scan lines, live glow (QPainter)
   ui_anim.py          Pulse/breathing animations
-  detector.py         Face detection (legacy demo)
-  expression.py       Expression scoring (legacy demo)
   monitor.py          Stillness monitor: zones, time of day, thresholds
-  faint_sim.py        Virtual-time simulation of the faint path
   tuai/
     engine.py         Alert engine: three signals in, one decision out
     scene_watcher.py  TuAI vision client + safety policy
