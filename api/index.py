@@ -134,7 +134,12 @@ async def app(scope, receive, send):
         await send({"type": "http.response.body", "body": payload})
         return
 
-    if scope["method"] != "POST" or not path.endswith("/scene"):
+    # Vercel rewrites can deliver the path as /api/scene or the function's own
+    # /api/index.py — accept any POST on this function that isn't a static file.
+    is_scene_post = (scope["method"] == "POST"
+                     and not path.startswith("/api/index")
+                     and path not in static_map)
+    if scope["method"] != "POST" or not (path.endswith("/scene") or is_scene_post):
         await send({
             "type": "http.response.start",
             "status": 405,
