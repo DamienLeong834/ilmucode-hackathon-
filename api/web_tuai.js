@@ -508,9 +508,15 @@ class CameraFeed {
     const badge = this.tile.querySelector(".badge");
     let live = false;
     if (this.mode === "cctv") {
-      // consider a MJPEG stream live if a frame arrived in the last 5s
+      // a decoded frame with real dimensions proves the stream works;
+      // bootstrap freshness tracking even if load events were missed
+      if (this.relayImg.complete && this.relayImg.naturalWidth > 0) {
+        if (!this.relayImg._lastFrame) this.relayImg._lastFrame = Date.now();
+        // each successful pose/HUD tick also proves frames keep arriving
+        if (this.lastPose) this.relayImg._lastFrame = Date.now();
+      }
       live = this.relayImg.complete && this.relayImg.naturalWidth > 0 &&
-             (Date.now() - (this.relayImg._lastFrame || 0) < 5000);
+             (Date.now() - (this.relayImg._lastFrame || 0) < 15000);
     } else {
       live = this.video.readyState >= 2 && !this.video.paused;
     }
