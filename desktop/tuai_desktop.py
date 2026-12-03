@@ -44,15 +44,15 @@ from hud_overlay import HudOverlay
 
 ANALYSE_EVERY = 0.15  # seconds between model runs per camera (web: 66ms web-side)
 
-# ── TuAI Watch modern dark theme ────────────────────────────────────────────
-BG = "#0E0E0E"; PANEL = "#171717"; CARD2 = "#1F1F1F"
-CARD3 = "#262626"; LINE = "#2A2A2A"; ACCENT = "#58A6FF"; ACCENT2 = "#2F81F7"
-TEAL = "#3FB950"; TXT = "#EDEDED"; DIM = "#8A8A8A"; GOOD = "#3FB950"
-WARN = "#F0883E"; BAD = "#F85149"
+# ── TuAI Watch theme — exact web palette (docs/index.html :root) ───────────
+BG = "#0C0C0E"; PANEL = "#141416"; CARD2 = "#18181B"
+CARD3 = "#232326"; LINE = "#232327"; ACCENT = "#ECECEC"; ACCENT2 = "#26619C"
+TEAL = "#34D399"; TXT = "#ECECEC"; DIM = "#9CA3AF"; GOOD = "#34D399"
+WARN = "#FBBF24"; BAD = "#F87171"
 
-STATE_QCOLOR = {
-    IDLE: DIM, WATCHING: TEAL, SLEEPING: ACCENT,
-    SUSPICIOUS: "#D29922", TESTING: "#F0883E", ALERTED: BAD,
+STATE_QCOLOR = {   # exact web STATE_COLORS (tuai.js)
+    IDLE: "#8a8a8a", WATCHING: "#34d399", SLEEPING: "#58a6ff",
+    SUSPICIOUS: "#d29922", TESTING: "#f0883e", ALERTED: "#f87171",
 }
 EVENT_COLORS = {
     "family_alert": (BAD, "\u26A0 FAMILY ALERTED"),
@@ -67,7 +67,7 @@ EVENT_COLORS = {
 }
 
 STYLE = f"""
-* {{ font-family: 'Segoe UI Variable Text', 'Segoe UI', Inter, sans-serif;
+* {{ font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
     font-size: 13px; color: {TXT}; }}
 QMainWindow, QWidget#Root {{ background: {BG}; }}
 QLabel {{ color: {TXT}; background: transparent; }}
@@ -78,51 +78,57 @@ QLabel.h1 {{ font-size: 18px; font-weight: 600; }}
 QLabel.dim {{ color: {DIM}; font-size: 12px; }}
 QLabel.metric {{ font-size: 24px; font-weight: 600; }}
 
-QFrame.card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 12px; }}
-QFrame#Rail {{ background: {PANEL}; border-right: 1px solid {LINE}; }}
-QFrame#Topbar {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px; }}
-QFrame#Side {{ background: {PANEL}; border-left: 1px solid {LINE}; }}
-QFrame#CamTile {{ background: #000000; border: 1px solid {LINE}; border-radius: 12px; }}
+QFrame.card {{ background: {PANEL}; border: 1px solid rgba(255,255,255,0.08);
+               border-radius: 14px; }}
+QFrame#Rail {{ background: rgba(20,20,22,0.5); border-right: 1px solid rgba(255,255,255,0.08); }}
+QFrame#Topbar {{ background: rgba(20,20,22,0.6);
+                 border-bottom: 1px solid rgba(255,255,255,0.08); border-radius: 0; }}
+QFrame#Side {{ background: rgba(20,20,22,0.5); border-left: 1px solid rgba(255,255,255,0.08); }}
+QFrame#CamTile {{ background: #000000; border: 1px solid rgba(255,255,255,0.08);
+                  border-radius: 14px; }}
 QFrame#StatTile {{
   background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-              stop:0 #1C1C20, stop:1 #171717);
-  border: 1px solid {LINE}; border-top: 2px solid {ACCENT2};
-  border-radius: 12px;
+              stop:0 #1e1e22, stop:1 #17171a);
+  border: 1px solid rgba(255,255,255,0.14); border-radius: 14px;
 }}
 QFrame#StatTile QLabel {{ background: transparent; border: none; }}
 
+/* web .btn: white primary; #Ghost: dark secondary; no size shift on hover */
 QPushButton {{
-  background: {ACCENT2}; color: white; border: 1px solid #2563EB; border-radius: 10px;
-  padding: 10px 22px; font-weight: 700; font-size: 13px;
+  background: #FFFFFF; color: #0C0C0E; border: 1px solid #FFFFFF; border-radius: 10px;
+  padding: 11px 24px; font-weight: 700; font-size: 13px;
 }}
-QPushButton:hover {{ background: {ACCENT}; border-color: #60A5FA; }}
-QPushButton:disabled {{ background: {CARD2}; color: {DIM}; border: 1px solid {LINE}; }}
+QPushButton:hover {{ background: #E5E5E5; border-color: #E5E5E5; }}
+QPushButton:disabled {{ background: {CARD2}; color: {DIM}; border: 1px solid rgba(255,255,255,0.08); }}
 QPushButton#Ghost {{
-  background: {CARD2}; color: {TXT}; border: 1px solid {LINE};
-  padding: 10px 18px; font-weight: 600; font-size: 13px;
+  background: {PANEL}; color: {TXT}; border: 1px solid rgba(255,255,255,0.16);
+  padding: 11px 20px; font-weight: 700; font-size: 13px;
 }}
-QPushButton#Ghost:hover {{ background: {CARD3}; border-color: #4B5563; color: white; }}
+QPushButton#Ghost:hover {{ background: #232326; border-color: rgba(255,255,255,0.16); color: white; }}
 QPushButton#Teal {{
-  background: #238636; color: white; border: none; border-radius: 8px;
-  padding: 10px 22px; font-weight: 600;
+  background: {PANEL}; color: {TXT}; border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 10px; padding: 11px 24px; font-weight: 700; font-size: 13px;
 }}
-QPushButton#Teal:hover {{ background: {GOOD}; }}
+QPushButton#Teal:hover {{ background: #232326; }}
+
 QPushButton#RailBtn {{
   background: transparent; border: none; border-radius: 10px;
   font-size: 18px; padding: 12px 0;
 }}
-QPushButton#RailBtn:hover {{ background: {CARD2}; }}
-QPushButton#RailBtn:checked {{ background: {CARD2}; border-left: 3px solid {ACCENT}; }}
+QPushButton#RailBtn:hover {{ background: rgba(255,255,255,0.1); }}
+QPushButton#RailBtn:checked {{ background: rgba(255,255,255,0.1);
+  border-left: 3px solid #E5E5E5; }}
 
 QLineEdit, QComboBox, QSpinBox {{
-  background: {CARD2}; color: {TXT}; border: 1px solid {LINE};
-  border-radius: 9px; padding: 8px 12px; selection-background-color: {ACCENT2};
+  background: {PANEL}; color: {TXT}; border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 9px; padding: 8px 12px; selection-background-color: #2F81F7;
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {ACCENT}; }}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+  border: 1px solid rgba(255,255,255,0.4); background: #1A1A1C; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{
-  background: {CARD2}; color: {TXT}; border: 1px solid {LINE};
-  selection-background-color: {ACCENT2}; outline: none;
+  background: {PANEL}; color: {TXT}; border: 1px solid rgba(255,255,255,0.08);
+  selection-background-color: #2F81F7; outline: none;
 }}
 QSpinBox::up-button, QSpinBox::down-button {{
   background: transparent; border: none; width: 14px;
@@ -130,31 +136,34 @@ QSpinBox::up-button, QSpinBox::down-button {{
 QCheckBox {{ color: {TXT}; spacing: 8px; }}
 QCheckBox::indicator {{
   width: 18px; height: 18px; border-radius: 5px;
-  border: 1px solid {LINE}; background: {CARD2};
+  border: 1px solid rgba(255,255,255,0.16); background: {PANEL};
 }}
-QCheckBox::indicator:checked {{ background: {ACCENT2}; border-color: {ACCENT2}; }}
+QCheckBox::indicator:checked {{ background: #FFFFFF; border-color: #FFFFFF; }}
 
 QGroupBox {{
-  background: {PANEL}; border: 1px solid {LINE}; border-radius: 12px;
+  background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 12px;
   margin-top: 16px; padding: 16px 12px 10px 12px; font-weight: 600;
 }}
 QGroupBox::title {{
   subcontrol-origin: margin; left: 14px; top: 4px;
-  color: {DIM}; font-size: 10px; letter-spacing: 1.2px;
+  color: {DIM}; font-size: 10px; letter-spacing: 1.4px;
 }}
 
 QListWidget {{
-  background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px;
-  padding: 4px; color: {TXT}; outline: none;
+  background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 10px; padding: 4px; color: {TXT}; outline: none;
 }}
-QListWidget::item {{ padding: 10px; border-radius: 8px; margin: 3px;
+QListWidget::item {{ padding: 10px 12px; border-radius: 10px; margin: 3px;
                      border-left: 3px solid transparent; }}
-QListWidget::item:selected {{ background: {CARD2}; border-left: 3px solid {ACCENT}; }}
-QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: {LINE}; border-radius: 4px; min-height: 30px; }}
+QListWidget::item:selected {{ background: {PANEL}; border-left: 3px solid #E5E5E5; }}
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: rgba(255,255,255,0.14); border-radius: 8px;
+                               min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
-QToolTip {{ background: {CARD2}; color: {TXT}; border: 1px solid {LINE}; padding: 7px; }}
-QStatusBar {{ background: {PANEL}; border-top: 1px solid {LINE}; }}
+QToolTip {{ background: {PANEL}; color: {TXT}; border: 1px solid rgba(255,255,255,0.16);
+            padding: 7px; }}
+QStatusBar {{ background: {PANEL}; border-top: 1px solid rgba(255,255,255,0.08); }}
 QScrollArea {{ background: transparent; }}
 """
 
@@ -749,20 +758,22 @@ class MainWindow(QMainWindow):
         mv.setContentsMargins(16, 10, 16, 12)
         mv.setSpacing(10)
 
-        # top bar
+        # top bar — web parity: full-width header strip, clock + status pill
         topbar = QFrame()
         topbar.setObjectName("Topbar")
         tl = QHBoxLayout(topbar)
-        tl.setContentsMargins(16, 8, 16, 8)
+        tl.setContentsMargins(22, 12, 22, 12)
         t1 = QLabel("TUAI WATCH")
-        t1.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {TXT}; letter-spacing: 1px;")
+        t1.setStyleSheet(
+            f"font-size: 15px; font-weight: 700; color: {TXT}; letter-spacing: 1.2px;")
         t2 = QLabel("/ Elder Monitoring")
-        t2.setStyleSheet(f"color: {DIM}; font-size: 12px;")
+        t2.setStyleSheet(f"color: {DIM}; font-size: 13px;")
         tl.addWidget(t1)
         tl.addWidget(t2)
         tl.addStretch(1)
         self.clock_lbl = QLabel("--:--:--")
-        self.clock_lbl.setStyleSheet(f"color: {DIM}; font-size: 12px;")
+        self.clock_lbl.setStyleSheet(
+            f"color: {DIM}; font-size: 13px; font-family: 'Consolas', monospace;")
         tl.addWidget(self.clock_lbl)
         self.header_pill = QLabel("\u25CF OFFLINE")
         self.header_pill.setStyleSheet(
@@ -774,19 +785,21 @@ class MainWindow(QMainWindow):
 
         # stat cards (web parity)
         srow = QHBoxLayout()
-        srow.setSpacing(10)
+        srow.setSpacing(14)
 
         def stat_card(title):
             c = QFrame()
             c.setObjectName("StatTile")
             cl = QVBoxLayout(c)
-            cl.setContentsMargins(14, 8, 14, 8)
-            cl.setSpacing(1)
+            cl.setContentsMargins(16, 12, 16, 12)
+            cl.setSpacing(3)
             cap = QLabel(title)
             cap.setStyleSheet(
-                f"color: {DIM}; font-size: 10px; letter-spacing: 1px; font-weight: 600;")
+                f"color: #9CA3AF; font-size: 12px; font-weight: 500; background: transparent;")
             val = QLabel("0")
-            val.setStyleSheet(f"color: {TXT}; font-size: 22px; font-weight: 700;")
+            val.setStyleSheet(
+                f"color: {TXT}; font-size: 26px; font-weight: 700; "
+                "font-family: 'Consolas', monospace; background: transparent;")
             cl.addWidget(cap)
             cl.addWidget(val)
             return c, val
@@ -802,8 +815,10 @@ class MainWindow(QMainWindow):
         # controls row (web parity: above the grid, always visible)
         crow = QHBoxLayout()
         crow.setSpacing(10)
-        self.b_start = QPushButton("\u25B6 Start watching")
-        self.b_start.setObjectName("Teal")
+        self.b_start = QPushButton("Start watching  ▶")
+        self.b_start.setStyleSheet(
+            "background: #FFFFFF; color: #0C0C0E; border: 1px solid #FFFFFF; "
+            "border-radius: 10px; padding: 11px 24px; font-weight: 700; font-size: 13px;")
         self.b_start.clicked.connect(self.start)
         self.b_stop = QPushButton("\u25A0 Stop")
         self.b_stop.setObjectName("Ghost")
