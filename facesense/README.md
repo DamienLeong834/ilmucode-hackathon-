@@ -8,7 +8,7 @@ Built for the [ILMUcode: Jom Bina hackathon](https://hackathon.ilmu.ai/competiti
 
 ---
 
-## 🌐 Live URL (for judges)
+## 🌐 Live URL
 
 The Streamlit version of TuAI Watch is deployed and accessible from any browser:
 

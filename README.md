@@ -79,7 +79,7 @@ The scene-checker runs under a strict system policy on every call:
 No Python, no installer, no dependencies:
 
 1. Download **`TuAIWatch.exe`** (~190MB — both neural networks ship inside) from the GitHub Releases page.
-2. Double-click. Windows SmartScreen may warn (normal for unsigned hackathon builds): **More info → Run anyway**.
+2. Double-click. Windows SmartScreen may warn (normal for unsigned apps): **More info → Run anyway**.
 3. In the app: choose the camera source, press **▶ Start watching**.
 
 First launch takes ~10s to unpack. Everything is configured in the right-hand panel and saved to `%APPDATA%\TuAI Watch\settings.json` (never committed).
@@ -201,17 +201,6 @@ facesense/
   models/           emotion-ferplus-8.onnx (35MB, MIT) · face_landmarker.task (3.7MB, Apache 2.0)
   certs/            Local HTTPS certs for the phone-camera mode (private keys stay local)
 ```
-
----
-
-## Demo script for judges (2 minutes)
-
-1. **(0–15s)** "This is TuAI Watch — an AI guardian for my 90-year-old grandmother who lives alone and can't use any devices. Her family can't watch CCTV all day. The house itself checks on her."
-2. **(15–30s)** Point at the live feed. "Three AIs watch every frame: an expression network, a landmark network tracking motion, and TuAI — Malaysia's own vision AI — describing the room. Look at the status line: *AI: OK — person sitting in a room*."
-3. **(30–60s)** Draw a rest zone over the sofa. "Still here means sleeping. Now watch me walk away from the zone and hold still." Banner turns amber → orange. **Siren fires.** "The house is asking: are you okay?"
-4. **(60–80s)** React — wave at the camera. "I reacted, so it stands down. But if she couldn't answer…" Let the test expire.
-5. **(80–110s)** Phone buzzes with the Telegram alert: snapshot + *"no reaction detected — please call her now"*. "One snapshot leaves the house, only with a real alert. Her face never touches a cloud server."
-6. **(110–120s)** "No monthly fees, no wearables, nothing grandma has to wear, charge, or learn. The house just checks in."
 
 ---
 
