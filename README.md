@@ -163,7 +163,7 @@ scene checks, so every visitor gets working AI without ever seeing the key.
 
 ---
 
-## 🖥️ The desktop edition (bonus)
+## 🖥️ The desktop edition 
 
 `desktop/` holds the original PySide6 desktop app from the hackathon build — native
 RTSP with auto-reconnect, camera-shake compensation, Telegram alerts, and the same
