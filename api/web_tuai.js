@@ -63,7 +63,7 @@ async function initPose() {
       "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
     poseLandmarker = await vision.PoseLandmarker.createFromOptions(files, {
       baseOptions: {
-        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
         delegate: "GPU",
       },
       runningMode: "VIDEO",
@@ -254,24 +254,35 @@ function drawSkeleton(ctx, landmarks, w, h, color) {
   const visOf = i => (landmarks[i] && landmarks[i].v !== undefined
                       ? landmarks[i].v : (landmarks[i]?.visibility ?? 1));
   ctx.lineCap = "round";
+  // dark outline under each stroke so the skeleton stays visible on any background
+  ctx.lineWidth = 5; ctx.strokeStyle = "rgba(0,0,0,.7)";
   for (const [a, b] of POSE_EDGES) {
     if (!landmarks[a] || !landmarks[b]) continue;
     const conf = Math.min(visOf(a), visOf(b));
-    if (conf < 0.45) continue;
+    if (conf < 0.35) continue;
     ctx.globalAlpha = Math.min(conf, 1);
-    ctx.strokeStyle = color; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b));
+    ctx.stroke();
+  }
+  for (const [a, b] of POSE_EDGES) {
+    if (!landmarks[a] || !landmarks[b]) continue;
+    const conf = Math.min(visOf(a), visOf(b));
+    if (conf < 0.35) continue;
+    ctx.globalAlpha = Math.min(conf, 1);
+    ctx.strokeStyle = color; ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(px(a), py(a)); ctx.lineTo(px(b), py(b));
     ctx.stroke();
   }
   for (let i = 0; i < landmarks.length; i++) {
     const v = visOf(i);
-    if (v < 0.45) continue;
+    if (v < 0.35) continue;
     ctx.globalAlpha = Math.min(v, 1);
+    ctx.fillStyle = "rgba(0,0,0,.7)";
+    ctx.beginPath(); ctx.arc(px(i), py(i), 5.5, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(px(i), py(i), 4, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(px(i), py(i), 3.5, 0, Math.PI * 2); ctx.fill();
   }
   ctx.globalAlpha = 1;
 }
