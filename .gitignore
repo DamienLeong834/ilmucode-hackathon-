@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Certificates (private keys are generated locally by the app)
+certs/facesense-ca.key
+certs/server.key
+
+# Build / editor
+build/
+dist/
+# root requirements.txt is tracked for Streamlit Cloud
+.idea/
+.vscode/
+*.spec
+
+# Media / runtime output
+*.mp4
+*.avi
+snapshots/
+.vercel
+.env*

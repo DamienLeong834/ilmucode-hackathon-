@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="tuai.ico">
+<title>TuAI Watch — AI Guardian</title>
+<style>
+  /* ── TuAI Watch — neutral black console ─────────────────────────── */
+  :root {
+    --bg: #0e0e0e; --panel: #171717; --card: #171717; --card2: #1f1f1f;
+    --card3: #262626; --line: #2a2a2a; --accent: #58a6ff; --accent2: #2f81f7;
+    --good: #3fb950; --warn: #f0883e; --bad: #f85149; --txt: #ededed; --dim: #8a8a8a;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box;
+      font-family: 'Segoe UI Variable Text', 'Segoe UI', Inter, sans-serif; }
+  body { background: var(--bg); color: var(--txt); min-height: 100vh; }
+
+  /* header */
+  header { background: var(--panel); border-bottom: 1px solid var(--line);
+           padding: 14px 24px; display: flex; align-items: center; gap: 14px; }
+  .logo { width: 40px; height: 40px; }
+  .h-title { font-size: 19px; font-weight: 700; }
+  .h-sub { color: var(--dim); font-size: 10px; letter-spacing: 2px; font-weight: 600; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+  .pill { border-radius: 999px; padding: 6px 16px; font-weight: 700; font-size: 12px;
+          letter-spacing: 1px; background: var(--card2); color: var(--dim); }
+
+  .shell { display: flex; min-height: calc(100vh - 70px); }
+  main { flex: 1; padding: 18px 22px; }
+
+  /* hero video */
+  .hero { position: relative; background: #000; border: 1px solid var(--line);
+          border-radius: 12px; overflow: hidden; }
+  #video { width: 100%; display: block; transform: scaleX(-1); }
+  #hudCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .scrim-top, .scrim-bot { position: absolute; left: 0; right: 0;
+      background: rgba(0,0,0,0.45); display: flex; align-items: center;
+      justify-content: space-between; padding: 6px 14px; }
+  .scrim-top { top: 0; } .scrim-bot { bottom: 0; }
+  .scrim-label { color: rgba(255,255,255,0.85); font-size: 10px; letter-spacing: 1.2px; font-weight: 600; }
+  .badge { border-radius: 999px; padding: 3px 12px; font-weight: 700; font-size: 10px;
+           letter-spacing: 1px; background: var(--card2); color: var(--dim); }
+  .badge.live { color: var(--bad); }
+  .mono { font-family: 'JetBrains Mono', 'Consolas', monospace; }
+
+  /* metric tiles */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+           gap: 12px; margin-top: 14px; }
+  .tile { background: linear-gradient(180deg, #1c1c20, #171717);
+          border: 1px solid var(--line); border-top: 2px solid var(--accent2);
+          border-radius: 12px; padding: 12px 16px 14px; }
+  .tile-head { display: flex; align-items: center; gap: 8px; }
+  .tile-glyph { font-size: 16px; }
+  .tile-cap { color: #8b949e; font-size: 10px; letter-spacing: 1.4px; font-weight: 700; }
+  .tile-val { font-size: 26px; font-weight: 700; margin-top: 4px;
+              font-family: 'JetBrains Mono', 'Consolas', monospace; }
+
+  /* state banner */
+  .banner { margin-top: 14px; display: flex; align-items: center; gap: 12px;
+            font-size: 16px; font-weight: 700; }
+  .dot { font-size: 18px; }
+
+  /* buttons */
+  .btn { border: 1px solid var(--line); border-radius: 10px; padding: 14px 30px;
+         font-weight: 700; font-size: 14px; cursor: pointer; color: var(--txt);
+         background: var(--card2); transition: all .15s ease; }
+  .btn:hover { padding: 15px 34px; background: var(--card3); border-color: #4b5563; }
+  .btn:active { padding: 13px 28px; }
+  .btn.teal { background: linear-gradient(180deg,#22c55e,#16a34a);
+              border-color: #15803d; color: white; }
+  .btn.teal:hover { background: var(--good); padding: 15px 36px; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; padding: 14px 30px; }
+  .row { display: flex; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+
+  /* sidebar */
+  aside { width: 340px; background: var(--panel); border-left: 1px solid var(--line);
+          padding: 16px; overflow-y: auto; }
+  .side-cap { color: var(--dim); font-size: 10px; letter-spacing: 2px; font-weight: 700;
+              margin: 14px 0 8px; }
+  .group { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+           padding: 14px 12px; margin-bottom: 12px; }
+  .group-title { color: var(--dim); font-size: 10px; letter-spacing: 1.2px;
+                 font-weight: 700; margin-bottom: 10px; }
+  label { display: block; color: var(--dim); font-size: 11px; margin: 8px 0 4px; }
+  input, select { width: 100%; background: var(--card2); color: var(--txt);
+                  border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px;
+                  font-size: 13px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  input[type=range] { padding: 0; height: 26px; accent-color: var(--accent2); }
+  .val-note { color: var(--dim); font-size: 11px; margin-top: 2px; }
+
+  /* history */
+  #history { list-style: none; }
+  #history li { background: var(--card); border: 1px solid var(--line);
+                border-left: 3px solid var(--line); border-radius: 8px;
+                padding: 10px 12px; margin-bottom: 6px; font-size: 12px;
+                transition: background .15s; }
+  #history li:hover { background: var(--card3); }
+  #history li.alert { border-left-color: var(--bad); }
+  #history li.ok { border-left-color: var(--good); }
+  #history li.warn { border-left-color: #d29922; }
+  .empty { color: var(--dim); text-align: center; padding: 24px; font-size: 12px; }
+
+  a { color: var(--accent); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+
+<header>
+  <img class="logo" src="tuai_logo.png" alt="TuAI" onerror="this.style.display='none'">
+  <div>
+    <div class="h-title">TuAI Watch</div>
+    <div class="h-sub">AI GUARDIAN · LOCAL-ONLY · TUAI BY ILMU</div>
+  </div>
+  <div class="header-right">
+    <div class="pill" id="connPill">● OFFLINE</div>
+  </div>
+</header>
+
+<div class="shell">
+  <main>
+    <div class="hero" id="hero">
+      <video id="video" autoplay muted playsinline></video>
+      <img id="relayImg" alt="" style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+      <canvas id="hudCanvas"></canvas>
+      <div class="scrim-top">
+        <span class="scrim-label">GRANDMOTHER CAM · LIVING ROOM</span>
+        <span class="badge" id="liveBadge">● OFFLINE</span>
+      </div>
+      <div class="scrim-bot">
+        <span class="scrim-label mono" id="sessionLabel">MONITORING IDLE</span>
+        <span class="scrim-label">🔒 ON-DEVICE · NOTHING UPLOADED</span>
+      </div>
+    </div>
+
+    <div class="tiles">
+      <div class="tile"><div class="tile-head"><span class="tile-glyph">🧍</span>
+        <span class="tile-cap">BODY POSTURE</span></div>
+        <div class="tile-val" id="tilePosture">—</div></div>
+      <div class="tile"><div class="tile-head"><span class="tile-glyph">⏸</span>
+        <span class="tile-cap">STILLNESS</span></div>
+        <div class="tile-val" id="tileStillness">—</div></div>
+      <div class="tile"><div class="tile-head"><span class="tile-glyph">👁</span>
+        <span class="tile-cap">TUAI SCENE CHECK</span></div>
+        <div class="tile-val" id="tileAI">off</div></div>
+      <div class="tile"><div class="tile-head"><span class="tile-glyph">⚡</span>
+        <span class="tile-cap">FPS</span></div>
+        <div class="tile-val" id="tileFps">0</div></div>
+    </div>
+
+    <div class="banner">
+      <span class="dot" id="stateDot">●</span>
+      <span id="stateBanner">Idle — press Start watching</span>
+    </div>
+
+    <div class="row">
+      <button class="btn teal" id="btnStart">▶ Start watching</button>
+      <button class="btn" id="btnStop" disabled>■ Stop</button>
+      <button class="btn" id="btnAck" disabled>✓ All clear</button>
+      <button class="btn" id="btnZone">⛳ Mark rest zone here</button>
+    </div>
+
+    <div class="row" style="margin-top:6px">
+      <span class="dim" id="statusLine" style="color:var(--dim);font-size:11px"></span>
+    </div>
+
+        <div id="paneExe" class="hidden">
+          <div style="font-size:12px;color:var(--dim);margin-bottom:8px">
+            Full-fidelity deployment: 2K Tapo feed, siren, spotlight, PTZ controls.
+            Download from the Releases page.
+          </div>
+          <a class="btn" style="display:block;text-align:center;text-decoration:none"
+             href="https://github.com/DamienLeong834/TuAI-Watch/releases" target="_blank">💻 Download exe</a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside>
+    <div class="side-cap">ALERT HISTORY</div>
+    <ul id="history"><li class="empty">No events yet. When something abnormal happens, it shows up here.</li></ul>
+
+    <div class="side-cap">CONFIGURATION</div>
+
+    <div class="group">
+      <div class="group-title">AI SCENE CHECKER (TUAI VISION)</div>
+      <div style="font-size:12px;color:var(--dim);margin-bottom:6px">
+        ✅ Enabled for all visitors — TuAI vision runs automatically. No key needed.
+      </div>
+      <label>Checks when idle</label>
+      <input type="range" id="sceneInterval" min="10" max="300" value="60" step="5">
+      <div class="val-note"><span id="sceneVal">60</span>s between idle checks</div>
+      <div class="val-note">Auto-tightens to 2s on suspicion.</div>
+    </div>
+
+    <div class="group">
+      <div class="group-title">TELEGRAM FAMILY ALERTS</div>
+      <label>Bot token (@BotFather)</label>
+      <input type="password" id="botToken" placeholder="123456:AA...">
+      <label>Chat ids (comma separated)</label>
+      <input type="text" id="chatIds" placeholder="auto-detected below">
+      <button class="btn" style="width:100%;margin-top:8px" id="btnFetchChats">📥 Auto-detect chat ids</button>
+      <button class="btn" style="width:100%;margin-top:8px" id="btnTestMsg">🧪 Send test message</button>
+      <div class="val-note">Press START on the bot and message it first, then auto-detect.</div>
+    </div>
+
+    <div class="group">
+      <div class="group-title">ALERT THRESHOLDS</div>
+      <label>Stillness until suspicion</label>
+      <input type="range" id="stillSeconds" min="10" max="600" value="60" step="5">
+      <div class="val-note"><span id="stillVal">60</span> s (use 900–1800 for real deployment)</div>
+      <label>Night stillness</label>
+      <input type="range" id="nightSeconds" min="10" max="300" value="30" step="5">
+      <div class="val-note"><span id="nightVal">30</span> s (after 22:00)</div>
+      <label>Consciousness test duration</label>
+      <input type="range" id="testDuration" min="5" max="60" value="12" step="1">
+      <div class="val-note"><span id="testVal">12</span> s</div>
+      <label><input type="checkbox" id="useSiren" checked> Play alarm on this device during test</label>
+    </div>
+
+    <div class="group">
+      <div class="group-title">CAMERA SOURCE</div>
+      <label>Monitor through…</label>
+      <select id="sourceMode">
+        <option value="webcam">💻 Webcam (built-in / laptop)</option>
+        <option value="phone">📱 Phone cam (GlideX / DroidCam)</option>
+        <option value="cctv">📡 CCTV camera (via relay)</option>
+      </select>
+      <div id="relayRow" class="hidden" style="margin-top:8px">
+        <label>Relay URL (from rtsp_relay.py at home)</label>
+        <input type="text" id="relayUrl" placeholder="http://192.168.1.x:8090">
+        <div class="val-note">Run rtsp_relay.py on the PC connected to the Tapo camera. The relay bridges RTSP into the browser — one tap and the CCTV feed feeds the same AI.</div>
+      </div>
+      <div class="val-note" id="srcNote" style="margin-top:6px">
+        RTSP itself needs the desktop exe — browsers can't open RTSP streams. The
+        relay bridges it: the exe/relay reads the camera at home, this page analyzes it.
+      </div>
+    </div>
+
+    <div class="group">
+      <div class="group-title">REST ZONES</div>
+      <div id="zoneList" style="font-size:12px;color:var(--dim)">None marked yet.</div>
+      <button class="btn" style="width:100%;margin-top:8px" id="btnClearZones">🗑 Clear all zones</button>
+    </div>
+
+    <div style="color:var(--dim);font-size:10px;margin-top:10px">
+      🔒 Frames processed on-device. Only one alert snapshot is sent, to your own Telegram.
+    </div>
+  </aside>
+</div>
+
+<script src="tuai.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+# FaceSense — tested together on Python 3.12 (Windows) and Linux.
+# MediaPipe 0.10.21 publishes wheels for Python 3.9–3.12 only; on newer
+# interpreters install a 3.12 environment first (see README).
+streamlit==1.42.0
+# headless: Streamlit Cloud servers have no libGL; the full opencv build crashes at import
+opencv-python-headless==4.11.0.86
+mediapipe==0.10.35
+numpy==2.2.6
+protobuf==4.25.3
+# Streamlit pulls pyarrow; 17.x still supports NumPy 1.26 (MediaPipe's ceiling).
+pyarrow==24.0.0
+# Live camera: streams the camera of the device showing the page (phone or
+# laptop) to the server over WebRTC. Pulls in aiortc and av, both of which
+# publish Windows/macOS/Linux wheels for Python 3.12.
+streamlit-webrtc==0.63.2
+# Runs the bundled FER+ expression CNN (models/emotion-ferplus-8.onnx) for the
+# expression demo (app.py). TuAI Watch itself uses body tracking, not FER+.
+onnxruntime==1.20.1
+
+# Optional Tier B upgrade (pretrained emotion model). Disabled by default and
+# deliberately not pinned: it is a heavy install with its own dependencies.
+# Enable with FACESENSE_TIER_B=1 after `pip install deepface`.
+# deepface
+
+# TuAI Watch: family notifications over Telegram.
+requests>=2.31

@@ -1,0 +1,9 @@
+facesense/models
+facesense/certs
+facesense/requirements.txt
+facesense/*.py
+docs
+build
+dist
+.venv313
+TuAI-Watch.bat
