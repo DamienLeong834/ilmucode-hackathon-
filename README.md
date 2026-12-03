@@ -196,7 +196,7 @@ api/
   requirements.txt    requests only
 docs/                 Web edition source (index.html + tuai.js)
 rtsp_relay.py         RTSP → MJPEG relay for browser CCTV viewing (run at home)
-desktop/              PySide6 desktop edition (bonus; see above)
+desktop/              PySide6 desktop edition (1:1 web parity; see above)
 vercel.json           /api/scene rewrite
 requirements.txt      Root (Vercel build)
 ```
