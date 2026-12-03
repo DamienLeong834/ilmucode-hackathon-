@@ -68,8 +68,8 @@ async function initPose() {
       },
       runningMode: "VIDEO",
       numPoses: 4,
-      minPoseDetectionConfidence: 0.7,
-      minPosePresenceConfidence: 0.7,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
     });
     return true;
   } catch (err) {
@@ -328,7 +328,7 @@ class CameraFeed {
       </div>
       <div class="cam-media">
         <video class="cam-video" autoplay muted playsinline style="display:none"></video>
-        <img class="cam-relay" alt="" style="display:none">
+        <img class="cam-relay" alt="" crossorigin="anonymous" style="display:none">
         <canvas class="cam-hud"></canvas>
       </div>
       <div class="cam-foot">
