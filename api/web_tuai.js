@@ -124,12 +124,11 @@ function analyseBody(lm, prev) {
     motion = n ? sum / n : 0;
   }
 
-  // full-body bbox (mirrored for display)
+  // full-body bbox in raw model coordinates (mirroring applied at draw time)
   let minX = 1, minY = 1, maxX = 0, maxY = 0;
   for (let i = 0; i < lm.length; i++) {
     if (vis(i) > 0.4) {
-      const xDisp = 1 - lm[i].x;
-      minX = Math.min(minX, xDisp); maxX = Math.max(maxX, xDisp);
+      minX = Math.min(minX, lm[i].x); maxX = Math.max(maxX, lm[i].x);
       minY = Math.min(minY, lm[i].y); maxY = Math.max(maxY, lm[i].y);
     }
   }
@@ -248,8 +247,8 @@ const POSE_EDGES = [
   [0,11],[0,12],
 ];
 
-function drawSkeleton(ctx, landmarks, w, h, color) {
-  const px = i => (1 - landmarks[i].x) * w;
+function drawSkeleton(ctx, landmarks, w, h, color, mirrored = false) {
+  const px = i => (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * w;
   const py = i => landmarks[i].y * h;
   const visOf = i => (landmarks[i] && landmarks[i].v !== undefined
                       ? landmarks[i].v : (landmarks[i]?.visibility ?? 1));
@@ -836,17 +835,21 @@ class CameraFeed {
 
     for (const b of this.bodies) {
       const pc = POSTURE_COLORS[b.posture] || "#aaa";
-      if (b.landmarks) drawSkeleton(ctx, b.landmarks, w, h, pc);
+      // webcam (front camera) renders CSS-mirrored; the HUD canvas is not
+      // CSS-transformed, so landmarks/bboxes must be flipped to match it
+      const mirrored = this.mode !== "cctv" && this.facing === "user";
+      if (b.landmarks) drawSkeleton(ctx, b.landmarks, w, h, pc, mirrored);
+      const bx = mirrored ? 1 - b.bbox.x - b.bbox.w : b.bbox.x;
       ctx.strokeStyle = pc; ctx.lineWidth = 2;
-      ctx.strokeRect(b.bbox.x * w, b.bbox.y * h, b.bbox.w * w, b.bbox.h * h);
+      ctx.strokeRect(bx * w, b.bbox.y * h, b.bbox.w * w, b.bbox.h * h);
       const tag = `P${b.personId ?? "?"} ${b.posture}` +
         (b.angle != null ? ` ${Math.round(b.angle)}°` : "");
       ctx.fillStyle = pc;
-      ctx.fillRect(b.bbox.x * w, Math.max(b.bbox.y * h - 24, 0),
+      ctx.fillRect(bx * w, Math.max(b.bbox.y * h - 24, 0),
                    ctx.measureText(tag).width + 40, 22);
       ctx.fillStyle = "#0b0f24";
       ctx.font = "bold 13px Consolas, monospace";
-      ctx.fillText(tag, b.bbox.x * w + 6, Math.max(b.bbox.y * h - 7, 16));
+      ctx.fillText(tag, bx * w + 6, Math.max(b.bbox.y * h - 7, 16));
     }
   }
 }
