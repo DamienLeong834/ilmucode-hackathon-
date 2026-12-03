@@ -63,13 +63,13 @@ def send_photo(cfg: dict, photo_bytes: bytes, caption: str = "") -> bool:
     return ok
 
 
-def alert_text(kind: str, detail: str) -> str:
+def alert_text(kind: str, detail: str, camera_name: str = "") -> str:
+    """Web parity: alerts carry the camera name for multi-camera homes."""
     stamp = datetime.now().strftime("%d %b %Y, %I:%M %p")
     header = {
-        "faint": "🚨 POSSIBLE FAINT DETECTED",
-        "distress": "⚠️ DISTRESS DETECTED",
         "no_reaction": "🚨 NO RESPONSE TO CHECK",
         "resolved": "✅ ALERT CLEARED",
         "test": "🧪 TuAI Watch test message",
     }.get(kind, "ℹ️ TuAI Watch notice")
-    return f"{header}\n{stamp}\n\n{detail}"
+    prefix = f"[{camera_name}] " if camera_name else ""
+    return f"{prefix}{header}\n{stamp}\n\n{detail}"

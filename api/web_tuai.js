@@ -614,6 +614,10 @@ class CameraFeed {
         this.alerted = false;
         this.setState("WATCHING", "Person upright and moving again.");
         logEvent("resolved", camName, "Person is upright and moving again.");
+        // desktop parity: the family also gets the all-clear on Telegram
+        if (Date.now() - this.lastAlertAt < 600000) {
+          sendTelegram(`✅ [${camName}] ALERT CLEARED\nPerson is upright and moving again — all is well.`);
+        }
       }
       return;
     }

@@ -1,96 +1,110 @@
-"""The TuAI Watch alert engine: watching -> suspicion -> consciousness test -> family alert.
+"""The TuAI Watch alert engine — 1:1 port of the web edition (docs/tuai.js).
 
-Combines the two FaceSense readings into one decision per analysed frame:
+Decision chain per analysed frame:
 
-* **Stillness** (StillnessMonitor): a person completely still *outside* a rest
-  zone for ``still_seconds`` looks like a faint. Still in bed/sofa = sleeping,
-  never suspicious. This is the faint/sleep discriminator.
-* **Distress** (expression): PAIN / ANGRY / UNCOMFORTABLE held above a
-  confidence for a few seconds.
+1. **Skeleton signals**: posture (UPRIGHT/BENT/LYING), torso angle, motion
+   (with hysteresis: 0.006 rising / 0.003 falling — a single jitter spike can
+   never reset the stillness timer).
+2. **AI fact-check gate**: suspicion never alarms directly. ILMU Vision looks
+   at the current frame first; a person calmly doing a normal activity
+   (OK / SLEEPING) cancels the trigger silently — no beep, no alert.
+3. **Consciousness test**: an alarm sounds while the engine watches for
+   movement; any reaction clears the state.
+4. **Final AI verification** before the Telegram message: one last fresh frame
+   is judged; a visibly-fine person cancels the alert at the last second.
 
-On suspicion the engine runs the **consciousness test**: prompt grandma with
-siren / spotlight / beeps and watch the movement signal for ``duration_s``.
-Any meaningful reaction clears the alert (a fainted person cannot react).
-No reaction escalates: family gets a Telegram message with the snapshot,
-the trigger reason and what was observed.
+Rest zones were removed — the AI scene verdict replaces them everywhere.
 """
 from __future__ import annotations
 
 import threading
 import time
-from collections import deque
 from datetime import datetime
 
 from body_tracker import BENT, LYING, UPRIGHT
-from monitor import StillnessMonitor, Zone, zones_from_rows
+from monitor import StillnessMonitor
 from tuai import notifier
 from tuai.camera_controls import TapoControls, play_local_beep
 
-# Engine states
-IDLE = "IDLE"              # no face / camera off
-WATCHING = "WATCHING"      # person present, everything normal
-SLEEPING = "SLEEPING"      # still inside a rest zone: normal, expected
-SUSPICIOUS = "SUSPICIOUS"  # distress or still-outside-zone building up
-TESTING = "TESTING"        # consciousness test running, waiting for reaction
-ALERTED = "ALERTED"        # family notified; latched until things normalise
+# Engine states — identical to the web edition
+IDLE = "IDLE"
+WATCHING = "WATCHING"
+SLEEPING = "SLEEPING"
+SUSPICIOUS = "SUSPICIOUS"
+TESTING = "TESTING"
+ALERTED = "ALERTED"
 
 STATE_LABELS = {
     IDLE: "Idle — no one in view",
     WATCHING: "Watching — all normal",
-    SLEEPING: "Sleeping — resting in rest zone",
-    SUSPICIOUS: "Suspicious — abnormal stillness/distress",
+    SLEEPING: "Sleeping — AI verified rest",
+    SUSPICIOUS: "Suspicious — AI fact-checking",
     TESTING: "Consciousness test — checking for a response…",
     ALERTED: "FAMILY ALERTED — no response detected",
 }
 
+# Hysteresis band (matches tuai.js): above RISING the person is "moving";
+# they must settle below FALLING before the stillness timer runs again.
+MOTION_RISING = 0.006
+MOTION_FALLING = 0.003
+# LYING needs this hold (seconds) before it becomes a trigger (tuai.js: 20s)
+LYING_HOLD_S = 20.0
+# BENT needs hold AND angle (tuai.js: 30s, >=45°)
+BENT_HOLD_S = 30.0
+BENT_ANGLE_MIN = 45.0
+# Reaction test: 3 consecutive frames above this, after >=2s (tuai.js)
+REACTION_MOTION = 0.004
+# Scene verdict older than this is stale and cannot veto a trigger
+VERDICT_FRESH_S = 45.0
+# Minimum gap between family notifications (seconds)
+NOTIFY_COOLDOWN_S = 300.0
 
 
 class AlertEngine:
-    """Thread-safe decision layer fed one analysed frame at a time."""
+    """Thread-safe decision layer fed one analysed frame at a time.
 
-    def __init__(self, cfg: dict, snapshot_fn=None) -> None:
+    Matches docs/tuai.js behaviour exactly; a scene-verdict channel replaces
+    the web's `sceneVerdict` global.
+    """
+
+    def __init__(self, cfg: dict, snapshot_fn=None, camera_name: str = "Camera") -> None:
         self.cfg = cfg
+        self.camera_name = camera_name
         self._snapshot_fn = snapshot_fn  # returns current frame as JPEG bytes
         self._lock = threading.RLock()
 
         m = cfg.get("monitor", {})
         self.still = StillnessMonitor()
         self.still.configure(
-            zones=zones_from_rows(m.get("rest_zones", [])),
-            still_seconds=m.get("still_seconds", 60.0),
-            night_seconds=m.get("night_seconds", 30.0),
-            enabled=True,
+            still_seconds=float(m.get("still_seconds", 600.0)),
+            night_seconds=float(m.get("night_seconds", 900.0)),
         )
         self._abnormal_since: float | None = None
+        self._moving = False  # hysteresis state
         self._last_posture = "NO_BODY"
         self._last_angle: float | None = None
-        self._baseline_motion: float = 0.0
-        self._motion_sum = 0.0
-        self._motion_n = 0
 
         self.state = IDLE
         self.state_detail = ""
         self.alert_seq = 0
         self.last_alert_at: float | None = None
         self.last_reason = ""
-        # consciousness test bookkeeping
         self._test_started: float | None = None
-        self._test_reacted = False
-        self._pre_motion = self._baseline_motion
-        # camera side-channels
+        # camera side-channels (desktop-exclusive strengths)
         host = (cfg.get("source", {}).get("rtsp_url") or "").split("//")[-1].split("/")[0].split(":")[0]
-        self._camera = TapoControls(host, "", "")  # creds set via configure_camera
+        self._camera = TapoControls(host, "", "")
         self.history: list[dict] = []
-        # VLM scene watcher (third signal): verdict refreshed in the background
+        # VLM scene verdict channel (web: sceneVerdict)
         self.scene_verdict: dict | None = None
+        self.scene_verdict_at: float = 0.0
 
+    # -- scene verdict channel -------------------------------------------------
     def set_scene_verdict(self, verdict: dict | None) -> None:
-        """Called by the SceneWatcher thread with its latest JSON verdict."""
         with self._lock:
             self.scene_verdict = verdict
+            self.scene_verdict_at = time.time()
 
     def _set_attention(self, on: bool) -> None:
-        """Tell the VLM watcher to concentrate (2s burst) or relax (calm poll)."""
         watcher = getattr(self, "_watcher", None)
         if watcher is not None:
             try:
@@ -99,26 +113,80 @@ class AlertEngine:
                 pass
 
     def attach_watcher(self, watcher) -> None:
-        """Give the engine a handle on the SceneWatcher for attention control."""
         self._watcher = watcher
 
-    # -- configuration ---------------------------------------------------------
     def configure_camera(self, host: str, username: str, password: str) -> None:
         with self._lock:
             self._camera = TapoControls(host, username, password)
 
-    def configure_zones(self, rows: list[dict]) -> None:
+    def _verdict_fresh(self) -> bool:
+        return (self.scene_verdict is not None
+                and time.time() - self.scene_verdict_at < VERDICT_FRESH_S)
+
+    # -- AI fact-check gate: before the alarm (tuai.js beginAiGate) -------------
+    def _begin_ai_gate(self, reason: str, now: float) -> None:
+        """Suspicion never alarms directly — ILMU Vision verifies first.
+
+        Runs on the caller's worker thread (never the GUI thread).
+        """
         with self._lock:
-            self.still.configure(zones=zones_from_rows(rows))
+            self.state = SUSPICIOUS
+            self.state_detail = f"AI fact-check: {reason}"
+        self._log("ai_gate", f"Verifying before alarming: {reason}")
 
-    def _in_rest_zone(self, snap: dict) -> bool:
-        """Is the body centre currently inside a marked rest zone?"""
-        centre = snap.get("centre")
-        if not centre or not self.still.zones:
-            return False
-        return any(z.contains(*centre) and z.rest for z in self.still.zones)
+        verdict_now = self.scene_check_now()
+        if verdict_now and verdict_now.get("state") in ("OK", "SLEEPING"):
+            with self._lock:
+                self.scene_verdict = verdict_now
+                self.scene_verdict_at = time.time()
+                self.still.acknowledge()
+                self._abnormal_since = None
+                self._moving = False
+                self.state = WATCHING
+                self.state_detail = (
+                    f"AI fact-check: {verdict_now.get('scene', '')} — "
+                    "normal activity, no check needed")
+            self._log("ai_cleared",
+                      f"AI verified: {verdict_now.get('scene', '')} "
+                      f"({verdict_now.get('reason', '')}) — person does not need help.")
+            return
 
-    # -- per-frame feed (video thread) -----------------------------------------
+        if verdict_now:
+            with self._lock:
+                self.scene_verdict = verdict_now
+                self.scene_verdict_at = time.time()
+            reason = f"{reason} — AI confirms: {verdict_now.get('scene', '')}"
+        else:
+            reason = f"{reason} — AI unavailable, proceeding with check"
+
+        self._begin_test(reason, now)
+
+    def scene_check_now(self) -> dict | None:
+        """One-shot VLM judge of the current frame (tuai.js sceneCheckNow).
+
+        Uses the pipeline's raw-frame grabber; returns None when unavailable.
+        Must run on a worker thread (network call, up to 25s timeout).
+        """
+        grab = getattr(self, "_grab_frame_b64", None)
+        keys = getattr(self, "_ai_keys", None)
+        if not grab or not keys:
+            return None
+        try:
+            b64 = grab()
+            if not b64:
+                return None
+            from tuai.scene_watcher import judge_frame
+            return judge_frame(b64, keys.get("gemini_key", ""),
+                               ilmu_key=keys.get("ilmu_key", ""))
+        except Exception:
+            return None
+
+    def set_frame_grabber(self, grab_b64, ilmu_key: str = "", gemini_key: str = "") -> None:
+        """Wire the one-shot gate to the pipeline's raw frame source."""
+        self._grab_frame_b64 = grab_b64
+        self._ai_keys = {"ilmu_key": ilmu_key, "gemini_key": gemini_key}
+
+    # -- per-frame feed (pipeline worker thread) --------------------------------
     def update(self, present: bool, posture: str = "UNCERTAIN",
                body_angle: float | None = None,
                patch_motion: float | None = None, center_shift: float | None = None,
@@ -136,15 +204,9 @@ class AlertEngine:
         )
         snap = self.still.snapshot()
 
-        # running movement average (the person's normal activity level)
-        if patch_motion is not None:
-            self._motion_sum += patch_motion
-            self._motion_n += 1
-            self._baseline_motion = 0.9 * self._baseline_motion + 0.1 * patch_motion
-
         self._last_posture = posture if present else "NO_BODY"
         self._last_angle = body_angle
-        # posture track: remember when the body last looked abnormal
+
         abnormal_posture = present and posture in (LYING, BENT)
         if abnormal_posture:
             if self._abnormal_since is None:
@@ -155,19 +217,12 @@ class AlertEngine:
         with self._lock:
             if not present:
                 self.state = ALERTED if self.state == ALERTED else IDLE
-                self.state_detail = "" if self.state == IDLE else self.state_detail
-                return
-
-            stillness = snap.get("state")
-            if stillness == "STILL_REST" and posture != LYING:
-                self._on_normal("Resting in a marked zone")
-                self.state = SLEEPING if still_alert is False else self.state
+                self.state_detail = "Live — no person detected" if self.state == WATCHING else self.state_detail
                 return
 
             if self.state == ALERTED:
-                # stay latched until the person is clearly UPRIGHT again
-                # (movement alone no longer clears it — shake is filtered)
-                if posture == UPRIGHT:
+                # web: UPRIGHT AND moving resolves
+                if posture == UPRIGHT and (patch_motion or 0) > 0.004:
                     self._on_resolved()
                 return
 
@@ -175,87 +230,85 @@ class AlertEngine:
                 self._run_test(now, patch_motion, test_cfg)
                 return
 
-            # -- build-up detection -------------------------------------------
+            # -- trigger build-up (web logic verbatim) --------------------------
+            still_for = snap.get("still_for") or 0.0
+            threshold = snap.get("threshold") or 0.0
+
+            # hysteresis (tuai.js:590-598)
+            was_moving = self._moving
+            moving = (patch_motion if patch_motion is not None else 0.0) > (
+                MOTION_FALLING if was_moving else MOTION_RISING)
+            self._moving = moving
+            if not moving:
+                if self.still._still_since is None:
+                    self.still._still_since = now
+            elif (patch_motion if patch_motion is not None else 0.0) > MOTION_RISING:
+                self.still._still_since = None
+
+            still_for = (now - self.still._still_since) if self.still._still_since else 0.0
+            threshold = float(self.still.config["night_seconds" if snap.get("night") else "still_seconds"])
+            still_alert = not moving and still_for >= threshold
+
             suspicious = False
             reason = ""
-            if still_alert:
-                still_for = snap.get("still_for") or 0.0
-                suspicious, reason = True, (
-                    f"Completely still for {int(still_for // 60)}m{int(still_for % 60):02d}s "
-                    f"outside any rest zone")
-
-            # body posture: LYING outside a rest zone is a possible faint,
-            # BENT (slumped) outside a rest zone is suspicious — no face needed.
-            if not suspicious and abnormal_posture and not self._in_rest_zone(snap):
-                if posture == LYING:
-                    suspicious, reason = True, (
-                        f"Body horizontal ({body_angle:.0f}° from vertical) "
-                        f"outside any rest zone")
-                else:  # BENT
-                    bent_for = now - (self._abnormal_since or now)
-                    if bent_for >= float(self.cfg.get("bent_hold_s", 15.0)):
-                        suspicious, reason = True, (
-                            f"Slumped/bent posture held {bent_for:.0f}s "
-                            f"outside any rest zone")
-
-            # Third signal: the VLM scene watcher. An EMERGENCY verdict means
-            # the AI literally sees a collapse — skip the test and alert NOW.
             verdict = self.scene_verdict or {}
-            # A confident SLEEPING verdict (with a scene that names a resting
-            # place) overrides the raw posture trigger: lying on a sofa/bed
-            # the AI recognises is resting, not fainting. Only when the scene
-            # check has run recently (verdict fresher than 30s).
-            if (verdict.get("state") == "SLEEPING"
-                    and posture == LYING and still_alert
-                    and not self._in_rest_zone(snap)):
-                self._on_normal(f"AI scene check: {verdict.get('scene', 'resting')} — "
-                                "recognised as rest, not an emergency")
-                self._set_attention(False)
-                self.state = SLEEPING
-                return
+            verdict_fresh = verdict and (time.time() - self.scene_verdict_at) < VERDICT_FRESH_S
+            ai_says_resting = verdict_fresh and verdict.get("state") in ("OK", "SLEEPING")
+            ai_says_emergency = verdict_fresh and verdict.get("state") == "EMERGENCY"
 
-            if verdict.get("state") == "EMERGENCY":
-                # CORROBORATION RULE: never alert from one signal alone. A
-                # person who is MOVING is conscious by definition (bean-bag
-                # lounging, picking things up — all read 'low to ground').
-                moving_now = (patch_motion is not None and patch_motion >= float(
-                    self.cfg.get("monitor", {}).get("motion_threshold", 0.006)))
-                if moving_now:
+            if ai_says_emergency:
+                if moving or (patch_motion or 0) > 0.004:
                     self.state_detail = (
                         f"AI saw something concerning ({verdict.get('scene', '')}) "
-                        "but the person is moving — conscious, no alert")
+                        "but the person is moving — conscious")
                     self.state = WATCHING
-                    self._set_attention(False)
                     return
-                # still + AI sees collapse: 2-of-3 corroboration met
-                self._begin_test(now, "AI scene check: "
-                                 f"{verdict.get('scene', 'collapse suspected')} — "
-                                 f"{verdict.get('reason', '')}", test_cfg, frame_bgr)
-                self._escalate()
+                suspicious = True
+                reason = f"AI scene check: {verdict.get('scene', '')} — {verdict.get('reason', '')}"
+            elif not ai_says_resting:
+                # posture triggers only when the AI hasn't cleared the scene
+                if still_alert:
+                    suspicious = True
+                    reason = (f"Completely still for "
+                              f"{int(still_for // 60)}m{int(still_for % 60):02d}s")
+                elif posture == LYING and (now - (self._abnormal_since or now)) >= LYING_HOLD_S:
+                    suspicious = True
+                    reason = (f"Body horizontal for {now - (self._abnormal_since or now):.0f}s "
+                              f"({body_angle:.0f}°) — not yet cleared by AI")
+                elif (posture == BENT and (now - (self._abnormal_since or now)) >= BENT_HOLD_S
+                      and body_angle is not None and body_angle >= BENT_ANGLE_MIN):
+                    suspicious = True
+                    reason = (f"Slumped posture held {now - (self._abnormal_since or now):.0f}s "
+                              f"({body_angle:.0f}°)")
+
+            if verdict_fresh and verdict.get("state") == "SLEEPING" and posture == LYING:
+                self.state = SLEEPING
+                self.state_detail = (f"AI scene check: {verdict.get('scene', '')} — "
+                                     "recognised as rest")
                 return
-            elif verdict.get("state") == "SUSPICIOUS" and not suspicious:
-                # VLM suspicion alone starts a consciousness test too, but with
-                # a lighter touch (it may be nothing — the test will tell).
-                suspicious, reason = True, (
-                    f"AI scene check: {verdict.get('scene', '')} — "
-                    f"{verdict.get('reason', '')}")
 
             if suspicious:
-                self.state = SUSPICIOUS
-                self.state_detail = reason
-                self._set_attention(True)
-                self._begin_test(now, reason, test_cfg, frame_bgr)
+                # GATE: AI fact-check BEFORE the alarm (web beginAiGate)
+                self._begin_ai_gate(reason, now)
+                return
+
+            if not moving and posture == LYING:
+                self.state = SLEEPING
+                self.state_detail = "Resting — lying down"
             else:
                 self.state = WATCHING
-                self.state_detail = snap.get("context", "")
+                self.state_detail = "" if moving else f"Still for {int(still_for)}s"
 
-    # -- consciousness test ----------------------------------------------------
-    def _begin_test(self, now: float, reason: str, test_cfg: dict, frame_bgr) -> None:
-        self.state = TESTING
-        self._test_started = now
-        self._test_reacted = False
-        self._pre_motion = max(self._baseline_motion, 1e-6)
-        self.last_reason = reason
+    # -- consciousness test ------------------------------------------------------
+    def _begin_test(self, reason: str, now: float) -> None:
+        test_cfg = self.cfg.get("test", {})
+        with self._lock:
+            self.state = TESTING
+            self._test_started = now
+            self._reaction_frames = 0
+            self.last_reason = reason
+            self.state_detail = reason
+        self._log("check_started", reason)
         if test_cfg.get("use_siren", True):
             self._camera.siren(True)
         if test_cfg.get("use_spotlight", True):
@@ -265,26 +318,21 @@ class AlertEngine:
 
     def _run_test(self, now: float, patch_motion: float | None, test_cfg: dict) -> None:
         duration = float(test_cfg.get("duration_s", 12.0))
-        # a real reaction holds across frames; shake spikes don't repeat
-        if patch_motion is not None and patch_motion >= float(test_cfg.get("reaction_motion", 0.010)):
+        if patch_motion is not None and patch_motion >= REACTION_MOTION:
             self._reaction_frames = getattr(self, "_reaction_frames", 0) + 1
         else:
             self._reaction_frames = 0
-        if self._reaction_frames >= 3:
-            self._test_reacted = True
 
         elapsed = now - (self._test_started or now)
-        if self._test_reacted and elapsed >= 2.0:
-            # She reacted: conscious. Calm everything down.
+        if self._reaction_frames >= 3 and elapsed >= 2.0:
             self._camera.siren(False)
             self._camera.spotlight(False)
             self.still.acknowledge()
             self._abnormal_since = None
             self.state = WATCHING
-            self.state = WATCHING
-            self.state_detail = "She responded to the check — all clear."
+            self.state_detail = "Responded to the check — all clear."
             self._set_attention(False)
-            self._log("test_resolved", "Person reacted to the consciousness test.")
+            self._log("checked", "Responded to the check — all clear.")
             return
 
         if elapsed >= duration:
@@ -293,45 +341,70 @@ class AlertEngine:
             self._escalate()
             return
 
-        # keep prompting during the test so it is unmissable
-        if int(elapsed * 2) % 6 == 0 and test_cfg.get("use_local_beep", True):
-            pass  # beeps are kept short at onset; siren covers the rest
-
-    # -- escalation / resolution -------------------------------------------------
+    # -- escalation / resolution ---------------------------------------------------
     def _escalate(self) -> None:
-        self.state = ALERTED
-        self.alert_seq += 1
-        self.last_alert_at = time.time()
-        cooldown = float(self.cfg.get("notify_cooldown_s", 300.0))
-        can_notify = (self.last_alert_at or 0) and True
-        # cooldown: suppress repeat notifications within the window
-        recent = any(
-            h.get("kind") == "family_alert"
-            and time.time() - h.get("ts", 0) < cooldown
-            for h in self.history
-        )
-        photo = self._snapshot_fn() if self._snapshot_fn else None
-        verdict = self.scene_verdict or {}
-        svf = verdict.get("sleep_vs_faint", "unclear")
-        svf_txt = {"faint": "The AI scene check judged this consistent with a possible faint.",
-                   "sleep": "Posture matched rest, but she did not react to the check.",
-                   "unclear": "The AI scene check could not rule sleep in or out."}.get(
-                       svf, "The AI scene check could not rule sleep in or out.")
-        when = datetime.now().strftime("%H:%M")
-        detail = (
-            f"{self.last_reason} ({when})\n"
-            f"Siren and spotlight check ran for "
-            f"{self.cfg.get('test', {}).get('duration_s', 12)}s — no reaction detected.\n"
-            f"{svf_txt}\n"
-            f"Please call her now, or check on her in person."
-        )
-        if not recent:
-            text = notifier.alert_text("no_reaction", detail)
+        # FINAL AI GATE before waking the family (web escalate re-check)
+        with self._lock:
+            self.state = SUSPICIOUS
+            self.state_detail = "Final AI verification before alerting…"
+        verdict_now = self.scene_check_now()
+        if verdict_now and verdict_now.get("state") in ("OK", "SLEEPING"):
+            with self._lock:
+                self.scene_verdict = verdict_now
+                self.scene_verdict_at = time.time()
+                self.still.acknowledge()
+                self._abnormal_since = None
+                self.alerted = False
+                self.state = WATCHING
+                self.state_detail = (f"AI fact-check: {verdict_now.get('scene', '')} — "
+                                     "person is fine, alert cancelled")
+            self._log("ai_cleared",
+                      f"AI verified before alert: {verdict_now.get('scene', '')} — "
+                      "no message sent to family.")
+            return
+        if verdict_now:
+            self.scene_verdict = verdict_now
+            self.scene_verdict_at = time.time()
+            self.last_reason = f"{self.last_reason} — AI verified: {verdict_now.get('scene', '')}"
+
+        with self._lock:
+            self.state = ALERTED
+            self.alert_seq += 1
+            self.alerted = True
+            self.last_alert_at = time.time()
+            cooldown = NOTIFY_COOLDOWN_S
+            within_cooldown = (self.last_alert_at is not None and self.history
+                               and any(h.get("kind") == "notified"
+                                       and time.time() - h.get("ts", 0) < cooldown
+                                       for h in self.history))
+            verdict = self.scene_verdict or {}
+            svf = verdict.get("sleep_vs_faint", "unclear")
+            svf_txt = {
+                "faint": "The AI scene check judged this consistent with a possible faint.",
+                "sleep": "Posture matched rest, but she did not react to the check.",
+                "unclear": "The AI could not rule sleep in or out.",
+            }.get(svf, "The AI could not rule sleep in or out.")
+            when = datetime.now().strftime("%H:%M")
+            detail = (
+                f"{self.last_reason} ({when})\n"
+                f"Alarm ran for {self.cfg.get('test', {}).get('duration_s', 12)}s — "
+                "no reaction detected.\n"
+                f"{svf_txt}\n"
+                "Please call her now, or check on her in person."
+            )
+            photo = self._snapshot_fn() if self._snapshot_fn else None
+
+        if not within_cooldown:
+            text = notifier.alert_text("no_reaction", detail, camera_name=self.camera_name)
+            sent = False
             if photo:
-                # one message: the camera image with the full alert as its caption
-                notifier.send_photo(self.cfg, photo, text)
-            else:
-                notifier.send_message(self.cfg, text)
+                sent = notifier.send_photo(self.cfg, photo, text)
+            if not sent:
+                # photo failed or unavailable — at least get the text out
+                sent = notifier.send_message(self.cfg, text)
+            self._log("notified" if sent else "notify_failed",
+                      "Telegram alert delivered." if sent
+                      else "Telegram not configured/failed — logged locally.")
             self._log("family_alert", detail)
         else:
             self._log("family_alert_suppressed", detail + " (cooldown)")
@@ -339,23 +412,23 @@ class AlertEngine:
     def _on_resolved(self) -> None:
         self.state = WATCHING
         self._set_attention(False)
-        self.state_detail = ""
+        self.state_detail = "Person is upright and moving again."
         notifier.send_message(self.cfg, notifier.alert_text(
-            "resolved", "Person is moving again. TuAI Watch standing down."))
-        self._log("resolved", "Movement detected after alert.")
-
-    def _on_normal(self, detail: str) -> None:
-        self.state_detail = detail
+            "resolved", "Person is upright and moving again.",
+            camera_name=self.camera_name))
+        self._log("resolved", "Person is upright and moving again.")
 
     def _log(self, kind: str, detail: str) -> None:
-        self.history.insert(0, {
-            "time": datetime.now().strftime("%d %b %I:%M %p"),
-            "kind": kind,
-            "detail": detail,
-        })
-        del self.history[50:]
+        with self._lock:
+            self.history.insert(0, {
+                "time": datetime.now().strftime("%d %b %I:%M %p"),
+                "kind": kind,
+                "detail": detail,
+                "ts": time.time(),
+            })
+            del self.history[60:]
 
-    # -- read-only view ----------------------------------------------------------
+    # -- read-only view ------------------------------------------------------------
     def snapshot(self) -> dict:
         with self._lock:
             return {
@@ -369,7 +442,6 @@ class AlertEngine:
                 "sleep_vs_faint": (self.scene_verdict or {}).get("sleep_vs_faint", "unclear"),
                 "posture": self._last_posture,
                 "body_angle": self._last_angle,
-                "baseline_motion": self._baseline_motion,
                 "test_elapsed": (
                     time.monotonic() - self._test_started
                     if self.state == TESTING and self._test_started else 0.0
@@ -384,3 +456,4 @@ class AlertEngine:
             if self.state == ALERTED:
                 self.state = WATCHING
                 self.state_detail = ""
+                self._log("checked", "Acknowledged by family.")

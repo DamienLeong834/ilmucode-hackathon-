@@ -58,9 +58,9 @@ temporal patterns over fine detail. When uncertain, lean towards "SUSPICIOUS" so
 on-device challenge protocol can earn certainty.
 
 SLEEP vs FAINT:
-- Sleep is likely when: in a bed/rest zone, lying naturally, relaxed posture.
+- Sleep is likely when: in a bed, lying naturally, relaxed posture.
 - Faint/needs-check is likely when: sudden or unusual position, on the floor or in an \
-unusual zone, unnatural posture, no sign of recovery.
+unnatural posture, no sign of recovery.
 - A person sitting still in a chair (TV, resting) is NOT a faint - use the chair \
 exception and stay at OK or SUSPICIOUS, never EMERGENCY.
 - BEFORE answering EMERGENCY, actively verify the person NEEDS HELP. Run these checks and only answer EMERGENCY if the evidence is positive:
@@ -80,7 +80,7 @@ Classify the scene as exactly one of:
 - "SUSPICIOUS": something looks wrong but may be innocent (slumped at a table, \
 leaning oddly, motionless in an unusual posture or place)
 - "EMERGENCY": possible faint or fall - on the floor, half out of a bed, \
-unnatural horizontal posture outside a rest zone, collapsed appearance
+unnatural horizontal posture, collapsed appearance
 
 Answer ONLY with JSON, no markdown:
 {"scene": "<max 12 words, dignified description of what you see>",
@@ -177,8 +177,7 @@ class SceneWatcher:
     """
 
     IDLE_INTERVAL = 60.0        # sanity check once a minute when all is normal
-    ALERT_INTERVAL = 2.0        # full attention while something looks wrong
-    ALERT_MAX_S = 120.0         # cap one burst of attention at 2 minutes
+    ALERT_INTERVAL = 8.0        # web parity: urgent cadence while something looks wrong
 
     def __init__(self, interval_s: float = 60.0) -> None:
         self.interval_s = float(interval_s)
@@ -192,7 +191,6 @@ class SceneWatcher:
         self._ilmu_key = ""
         # attention state
         self._alerted = False
-        self._alert_deadline = 0.0
         self.checks_made = 0
 
     def start(self, get_frame_b64, api_key: str, ilmu_key: str = "") -> None:
@@ -206,14 +204,10 @@ class SceneWatcher:
         self._thread.start()
 
     def set_alert(self, on: bool) -> None:
-        """Engine calls this when abnormal activity starts/stops."""
+        """Engine calls this when abnormal activity starts/stops (web parity:
+        urgent 8s cadence while lying/testing, no time cap)."""
         with self._lock:
-            if on:
-                self._alerted = True
-                self._alert_deadline = time.time() + self.ALERT_MAX_S
-            else:
-                self._alerted = False
-                self._alert_deadline = 0.0
+            self._alerted = bool(on)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -230,15 +224,15 @@ class SceneWatcher:
                         self.verdict = verdict
                         self.verdict_at = time.time()
                         self.checks_made += 1
-            # attention spiral: 2s burst while alerted (capped), calm otherwise
+            # urgent cadence while alerted (web parity), calm otherwise
             with self._lock:
-                alerted = self._alerted and time.time() < self._alert_deadline
+                alerted = self._alerted
             wait = self.ALERT_INTERVAL if alerted else self.interval_s
             self._stop.wait(wait)
 
     def snapshot(self) -> dict | None:
         with self._lock:
-            if self.verdict and time.time() - self.verdict_at < 60:
+            if self.verdict and time.time() - self.verdict_at < 45:
                 return dict(self.verdict)
             return None
 

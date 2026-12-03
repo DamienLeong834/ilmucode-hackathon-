@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-MODEL_PATH = str(pathlib.Path(__file__).resolve().parent / "models" / "pose_landmarker_lite.task")
+MODEL_PATH = str(pathlib.Path(__file__).resolve().parent / "models" / "pose_landmarker_full.task")
 
 UPRIGHT = "UPRIGHT"
 LYING = "LYING"
@@ -43,7 +43,23 @@ class BodyReading:
     body_angle: float | None = None                    # degrees from vertical
     center: tuple[float, float] | None = None          # normalised (x, y)
     people: int = 0
-    landmarks: list = field(default_factory=list)
+    landmarks: list = field(default_factory=list)      # for skeleton drawing
+    smoothed_lm: list = field(default_factory=list)    # [(x,y,visibility), ...]
+
+
+class _SimpleLandmarks:
+    """Duck-typed landmark list (x/.y/.visibility attrs) from smoothed tuples —
+    lets draw_body and downstream consumers treat EMA output like MediaPipe's."""
+
+    def __init__(self, triples):
+        self._pts = [type("P", (), {"x": x, "y": y, "visibility": v})()
+                     for x, y, v in triples]
+
+    def __len__(self):
+        return len(self._pts)
+
+    def __getitem__(self, i):
+        return self._pts[i]
 
 
 class BodyTracker:
@@ -53,6 +69,9 @@ class BodyTracker:
         self._landmarker = None
         self._error = ""
         self._load()
+        self._last_ts_ms = -1
+        # EMA smoothing state (web parity: 0.75 prev / 0.25 new)
+        self._smoothed: list | None = None
 
     def _load(self) -> None:
         try:
@@ -62,11 +81,11 @@ class BodyTracker:
 
             opts = vision.PoseLandmarkerOptions(
                 base_options=mp_python.BaseOptions(model_asset_path=str(MODEL_PATH)),
-                running_mode=vision.RunningMode.IMAGE,
-                num_poses=2,
-                min_pose_detection_confidence=0.7,
-                min_pose_presence_confidence=0.7,
-                min_tracking_confidence=0.7,
+                running_mode=vision.RunningMode.VIDEO,
+                num_poses=4,                    # web parity: multi-person
+                min_pose_detection_confidence=0.5,
+                min_pose_presence_confidence=0.5,
+                min_tracking_confidence=0.5,
             )
             self._landmarker = vision.PoseLandmarker.create_from_options(opts)
         except Exception as exc:
@@ -91,7 +110,11 @@ class BodyTracker:
             import mediapipe as mp
             rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-            result = self._landmarker.detect(mp_image)
+            # VIDEO mode needs strictly increasing timestamps (web parity:
+            # temporal tracking + person persistence across frames)
+            ts_ms = int(max(self._last_ts_ms + 1, cv2.getTickCount() / cv2.getTickFrequency() * 1000))
+            self._last_ts_ms = ts_ms
+            result = self._landmarker.detect_for_video(mp_image, ts_ms)
         except Exception as exc:
             self._error = str(exc)
             return reading
@@ -134,6 +157,16 @@ class BodyTracker:
             return reading
 
         reading.present = True
+        # EMA smoothing (web parity constants): steady skeleton + jitter-free
+        # motion, so compression noise from an RTSP stream can't fake movement
+        sm = [(p.x, p.y, p.visibility) for p in best]
+        if self._smoothed is not None and len(self._smoothed) == len(sm):
+            sm = [(0.75 * ps[0] + 0.25 * p[0],
+                   0.75 * ps[1] + 0.25 * p[1],
+                   0.7 * p[2] + 0.3 * ps[2])
+                  for p, ps in zip(sm, self._smoothed)]
+            best = _SimpleLandmarks(sm)   # smoothed landmarks drive everything
+        self._smoothed = sm
         reading.landmarks = best
 
         xs = [p.x * w for p in best]
