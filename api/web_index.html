@@ -349,11 +349,11 @@ button.wide:hover{border-color:var(--line-2);background:var(--card3,#232326)}
       <div class="group">
         <div class="group-title">ALERT THRESHOLDS</div>
         <label>Stillness until suspicion</label>
-        <input type="range" id="stillSeconds" min="10" max="600" value="60" step="5">
-        <div class="val-note"><span id="stillVal">60</span> s (use 900–1800 for real deployment)</div>
+        <input type="range" id="stillSeconds" min="30" max="1800" value="600" step="30">
+        <div class="val-note"><span id="stillVal">600</span> s — 10 min. A person watching TV or a phone sits still this long; only raise alertness below this.</div>
         <label>Night stillness</label>
-        <input type="range" id="nightSeconds" min="10" max="300" value="30" step="5">
-        <div class="val-note"><span id="nightVal">30</span> s (after 22:00)</div>
+        <input type="range" id="nightSeconds" min="30" max="1800" value="900" step="30">
+        <div class="val-note"><span id="nightVal">900</span> s — 15 min after 22:00 (nightly stillness is normal — deep sleep).</div>
         <label>Consciousness test duration</label>
         <input type="range" id="testDuration" min="5" max="60" value="12" step="1">
         <div class="val-note"><span id="testVal">12</span> s</div>

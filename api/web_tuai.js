@@ -12,8 +12,8 @@ const CFG_KEY = "tuaiwatch_cfg";
 const DEFAULTS = {
   botToken: "",
   chatIds: [],
-  stillSeconds: 10,
-  nightSeconds: 10,
+  stillSeconds: 600,
+  nightSeconds: 900,
   testDuration: 12,
   sceneInterval: 60,
   useSiren: true,
