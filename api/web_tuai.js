@@ -645,7 +645,7 @@ class CameraFeed {
       if (stillAlert) {
         suspicious = true;
         reason = `Completely still for ${Math.floor(stillFor / 60)}m${Math.floor(stillFor % 60)}s`;
-      } else if (body.posture === "LYING" && bentFor >= 20) {
+      } else if (body.posture === "LYING" && bentFor >= 10) {
         suspicious = true;
         reason = `Body horizontal for ${Math.round(bentFor)}s (${Math.round(body.angle)}°) — not yet cleared by AI`;
       } else if (body.posture === "BENT" && bentFor >= 30 && body.angle >= 45) {

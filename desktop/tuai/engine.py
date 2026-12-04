@@ -48,7 +48,7 @@ STATE_LABELS = {
 MOTION_RISING = 0.006
 MOTION_FALLING = 0.003
 # LYING needs this hold (seconds) before it becomes a trigger (tuai.js: 20s)
-LYING_HOLD_S = 20.0
+LYING_HOLD_S = 10.0
 # BENT needs hold AND angle (tuai.js: 30s, >=45°)
 BENT_HOLD_S = 30.0
 BENT_ANGLE_MIN = 45.0
