@@ -52,8 +52,11 @@ LYING_HOLD_S = 20.0
 # BENT needs hold AND angle (tuai.js: 30s, >=45°)
 BENT_HOLD_S = 30.0
 BENT_ANGLE_MIN = 45.0
-# Reaction test: 3 consecutive frames above this, after >=2s (tuai.js)
-REACTION_MOTION = 0.004
+# Reaction test (web parity): a passed-out person twitches — a reaction must
+# be BIG and SUSTAINED. Spike bar 4x the old value; sustained = running average
+# over the test window stays above half the bar.
+REACTION_MOTION = 0.016
+REACTION_SUSTAINED = 0.008
 # Scene verdict older than this is stale and cannot veto a trigger
 VERDICT_FRESH_S = 45.0
 # Minimum gap between family notifications (seconds)
@@ -318,13 +321,15 @@ class AlertEngine:
 
     def _run_test(self, now: float, patch_motion: float | None, test_cfg: dict) -> None:
         duration = float(test_cfg.get("duration_s", 12.0))
-        if patch_motion is not None and patch_motion >= REACTION_MOTION:
-            self._reaction_frames = getattr(self, "_reaction_frames", 0) + 1
-        else:
-            self._reaction_frames = 0
+        if patch_motion is not None and patch_motion >= 0:
+            self._test_motion_sum = getattr(self, "_test_motion_sum", 0.0) + patch_motion
+            self._test_motion_n = getattr(self, "_test_motion_n", 0) + 1
+        avg = self._test_motion_sum / max(self._test_motion_n, 1)
+        spike = patch_motion is not None and patch_motion >= REACTION_MOTION
+        sustained = self._test_motion_n >= 8 and avg >= REACTION_SUSTAINED
 
         elapsed = now - (self._test_started or now)
-        if self._reaction_frames >= 3 and elapsed >= 2.0:
+        if (spike and sustained) or avg >= REACTION_MOTION * 2:
             self._camera.siren(False)
             self._camera.spotlight(False)
             self.still.acknowledge()

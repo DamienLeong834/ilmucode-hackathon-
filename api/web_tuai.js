@@ -54,6 +54,7 @@ const $ = id => document.getElementById(id);
 
 // ── MediaPipe Pose (shared across feeds, multi-person) ──────────────────────
 let poseLandmarker = null;
+let poseFrameCounter = 0;  // monotonic timestamp for the shared landmarker
 
 async function initPose() {
   if (poseLandmarker) return true;
@@ -610,7 +611,7 @@ class CameraFeed {
     const verdict = this.sceneVerdict;
 
     if (this.state === "ALERTED") {
-      if (body.posture === "UPRIGHT" && body.motion > 0.004) {
+      if (body.posture === "UPRIGHT" && body.motion > 0.016) {
         this.alerted = false;
         this.setState("WATCHING", "Person upright and moving again.");
         logEvent("resolved", camName, "Person is upright and moving again.");
@@ -633,7 +634,7 @@ class CameraFeed {
     const aiSaysEmergency = verdictFresh && verdict.state === "EMERGENCY";
 
     if (aiSaysEmergency) {
-      if (body.motion > 0.004) {
+      if (body.motion > 0.016) {
         this.setState("WATCHING", `AI saw something concerning (${verdict.scene}) but the person is moving — conscious`);
         return;
       }
@@ -660,7 +661,17 @@ class CameraFeed {
       }
     }
 
-    if (suspicious) { this.beginAiGate(reason, verdict); return; }
+    if (suspicious) {
+      if (this._gateInFlight) return;  // verdict pending — don't re-fire
+      const key = reason.split(" for ")[0];
+      if (Date.now() < (this._aiClearCooldownUntil || 0)
+          && key === (this._aiClearKey || "")) {
+        // AI already cleared this exact trigger recently — stay quiet
+        this.setState("WATCHING", "AI fact-check recently cleared this trigger");
+        return;
+      }
+      this.beginAiGate(reason, verdict); return;
+    }
 
     if (!moving && body.posture === "LYING") {
       this.setState("SLEEPING", "Resting — lying down");
@@ -676,15 +687,21 @@ class CameraFeed {
   // If the AI confirms concern (SUSPICIOUS/EMERGENCY) or is unreachable,
   // the consciousness test proceeds as before.
   async beginAiGate(reason, verdict) {
+    if (this._gateInFlight) return;   // one gate at a time (web loop re-enters)
+    this._gateInFlight = true;
     this.state = "SUSPICIOUS";
     this.setState("SUSPICIOUS", `AI fact-check: ${reason}`);
     logEvent("ai_gate", this.name, `Verifying before alarming: ${reason}`);
 
     const verdictNow = await this.sceneCheckNow();
+    this._gateInFlight = false;
     if (verdictNow && ["OK", "SLEEPING"].includes(verdictNow.state)) {
       // AI saw a person calmly doing a normal activity — false alarm, stand down
       this.sceneVerdict = verdictNow;
-      this.stillSince = performance.now(); // restart the stillness window
+      // suppress the SAME trigger for 5 minutes instead of restarting the
+      // stillness window (which re-fired the gate every 10s in a loop)
+      this._aiClearCooldownUntil = Date.now() + 300000;
+      this._aiClearKey = reason.split(" for ")[0];
       this.setState("WATCHING", `AI fact-check: ${verdictNow.scene} — normal activity, no check needed`);
       logEvent("ai_cleared", this.name,
         `AI verified: ${verdictNow.scene} (${verdictNow.reason}) — person does not need help.`);
@@ -766,12 +783,28 @@ class CameraFeed {
     alarmBeep(2);
   }
 
+  // Reaction = PURPOSEFUL movement. A passed-out person still twitches; a
+  // conscious person sits up / turns / flails. So a reaction must be BOTH
+  // big (>= REACTION_MOTION, 4x the old bar) AND sustained (the running
+  // average over the last ~2s of the test stays above half the bar).
+  static REACTION_MOTION = 0.016;   // was 0.004 — twitches no longer qualify
+  static REACTION_WINDOW_S = 2.0;
+
   runTest(motion, now) {
     const elapsed = (performance.now() - this.testStarted) / 1000;
-    if (motion !== null && motion >= 0.004) this.reactionFrames++;
-    else this.reactionFrames = 0;
+    // running motion average across the test window
+    if (motion !== null && motion >= 0) {
+      this._testMotionSum = (this._testMotionSum || 0) + motion;
+      this._testMotionN = (this._testMotionN || 0) + 1;
+    }
+    const avg = this._testMotionN
+      ? this._testMotionSum / this._testMotionN : 0;
+    const sustained = this._testMotionN >= 8
+      && avg >= CameraFeed.REACTION_MOTION / 2;
+    const spike = motion !== null && motion >= CameraFeed.REACTION_MOTION;
 
-    if (this.reactionFrames >= 3 && elapsed >= 2) {
+    // clear ONLY on a big movement spike backed by sustained activity
+    if ((spike && sustained) || avg >= CameraFeed.REACTION_MOTION * 2) {
       this.testStarted = null;
       this.alerted = false;
       this.setState("WATCHING", "Responded to the check — all clear.");
@@ -902,7 +935,17 @@ class CameraFeed {
     const srcCanvas = this.captureFrame();
     if (poseLandmarker && srcCanvas && now - this.lastPose >= 66) {
       this.lastPose = now;
-      const result = poseLandmarker.detectForVideo(srcCanvas, now);
+      let result = null;
+      try {
+        // shared landmarker across feeds: timestamps must be strictly
+        // increasing, and per-feed capture canvases alternate — derive a
+        // guaranteed-monotonic stamp from a global frame counter
+        poseFrameCounter += 1;
+        result = poseLandmarker.detectForVideo(srcCanvas, poseFrameCounter);
+      } catch (e) {
+        console.error("pose detection failed:", e);
+      }
+      if (!result) { this.drawHud(); return; }
       const rawBodies = (result.landmarks || []).map(lm =>
         analyseBody(lm, this.matchPrev(lm)));
 
@@ -930,6 +973,13 @@ class CameraFeed {
         return b;
       });
       this.bodies = newBodies;
+      const rawCount = (result.landmarks || []).length;
+      if (rawCount > 0 && this.bodies.length === 0
+          && now - (this._lastRejectLog || 0) > 5000) {
+        this._lastRejectLog = now;
+        console.warn(this.name, "pose(s) detected but rejected by analyseBody —",
+          "torso visibility/geometry gate");
+      }
       this.people = this.bodies.length;
     }
 
