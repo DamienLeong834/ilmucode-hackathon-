@@ -308,7 +308,6 @@ class AlertEngine:
         with self._lock:
             self.state = TESTING
             self._test_started = now
-            self._reaction_frames = 0
             self.last_reason = reason
             self.state_detail = reason
         self._log("check_started", reason)

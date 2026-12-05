@@ -317,7 +317,7 @@ class CameraFeed {
     this.lastPose = 0; this.lastDom = 0;
     this.stillSince = null;
     this.abnormalSince = null;
-    this.testStarted = null; this.testReason = ""; this.reactionFrames = 0;
+    this.testStarted = null; this.testReason = "";
     this.alerted = false; this.lastAlertAt = 0;
     this.lastSceneCheck = 0; this.sceneVerdict = null;
     this.sessionStart = null;
@@ -916,7 +916,6 @@ Rules:
   // big (>= REACTION_MOTION, 4x the old bar) AND sustained (the running
   // average over the last ~2s of the test stays above half the bar).
   static REACTION_MOTION = 0.016;   // was 0.004 — twitches no longer qualify
-  static REACTION_WINDOW_S = 2.0;
 
   // Reaction is judged BY THE AI, not by landmark motion: a passed-out
   // person twitches and landmark jitter can fake movement — the model sees
