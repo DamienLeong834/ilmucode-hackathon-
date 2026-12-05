@@ -6,6 +6,7 @@
 so her family doesn't have to keep checking the CCTV.**
 
 [![Live app](https://img.shields.io/badge/▶_Live_app-tuaiwatch.vercel.app-0f4c3a?style=for-the-badge)](https://tuaiwatch.vercel.app)
+[![Download exe](https://img.shields.io/badge/⬇_Desktop_exe-v1.0_(148MB)-0078D4?style=for-the-badge)](https://github.com/DamienLeong834/ilmucode-hackathon-/releases/download/v1.0/TuAIWatch.exe)
 [![Web app](https://img.shields.io/badge/Stack-Web_(zero_install)-333?style=flat-square)](#-quick-start-3-minutes)
 [![AI](https://img.shields.io/badge/ILMU-Vision_v1.3-333?style=flat-square)](#-how-it-decides)
 [![Cost](https://img.shields.io/badge/Cost-RM0-333?style=flat-square)](#-why-this-exists)
@@ -163,9 +164,11 @@ scene checks, so every visitor gets working AI without ever seeing the key.
 
 ---
 
-## 🖥️ The desktop edition 
+## 🖥️ The desktop edition — download the exe
 
-`desktop/` holds the original PySide6 desktop app from the hackathon build — native
+**Ready-to-run build:** [⬇ TuAIWatch.exe (v1.0, 148 MB)](https://github.com/DamienLeong834/ilmucode-hackathon-/releases/download/v1.0/TuAIWatch.exe) — no Python, no installer, all AI models bundled. First launch unpacks for ~30s; the SmartScreen warning is normal for unsigned apps ("More info" → "Run anyway"). Setup guide: [`desktop/README.md`](desktop/README.md).
+
+The full source of the PySide6 desktop app lives in `desktop/` — native
 RTSP with auto-reconnect, camera-shake compensation, Telegram alerts, and the same
 alert engine as a local Python package (`desktop/tuai/`). The **web app is the
 product**; the desktop edition is kept for completeness.
