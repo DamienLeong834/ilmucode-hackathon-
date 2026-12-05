@@ -68,9 +68,9 @@ async function initPose() {
         delegate: "GPU",
       },
       runningMode: "VIDEO",
-      numPoses: 4,
-      minPoseDetectionConfidence: 0.5,
-      minPosePresenceConfidence: 0.5,
+      numPoses: 6,
+      minPoseDetectionConfidence: 0.35,
+      minPosePresenceConfidence: 0.35,
     });
     return true;
   } catch (err) {
@@ -87,7 +87,7 @@ function analyseBody(lm, prev) {
   const vis = i => (lm[i] && lm[i].visibility !== undefined ? lm[i].visibility : 1);
 
   const torsoIdx = [L_SHOULDER, R_SHOULDER, L_HIP, R_HIP];
-  if (torsoIdx.map(vis).filter(v => v > 0.5).length < 3) return null;
+  if (torsoIdx.map(vis).filter(v => v > 0.35).length < 3) return null;
 
   const sh = { x: (lm[L_SHOULDER].x + lm[R_SHOULDER].x) / 2,
                y: (lm[L_SHOULDER].y + lm[R_SHOULDER].y) / 2 };
@@ -95,7 +95,7 @@ function analyseBody(lm, prev) {
                y: (lm[L_HIP].y + lm[R_HIP].y) / 2 };
   const torsoLen = Math.hypot(sh.x - hp.x, sh.y - hp.y);
   const torsoW = Math.abs(lm[L_SHOULDER].x - lm[R_SHOULDER].x);
-  if (torsoLen < 0.02 || torsoLen / Math.max(torsoW, 1e-3) < 0.4) return null;
+  if (torsoLen < 0.005 || torsoLen / Math.max(torsoW, 1e-3) < 0.4) return null;
 
   const dx = sh.x - hp.x, dy = sh.y - hp.y;
   const len = Math.hypot(dx, dy);
@@ -533,29 +533,88 @@ class CameraFeed {
 
   // badge must always reflect stream health, even if the engine stalled.
   // Runs once a second from updateGlobalTiles.
+  // Staleness is detected by REAL pixel change: draw the current frame into
+  // a tiny 32x24 canvas and diff it against the previous sample. An MJPEG
+  // stream that stops sending parts keeps showing its last frame forever,
+  // which fools everything else (img.complete stays true, pose "succeeds"
+  // on the frozen frame, stillness timer climbs to hours). Pixel-diff is
+  // the only reliable "is this stream actually moving" test.
+  _stalenessCanvas = null;
+
+  checkStreamStaleness() {
+    if (this.mode !== "cctv") return true;
+    const img = this.relayImg;
+    if (!img || !img.complete || img.naturalWidth === 0) return false;
+    if (!this._stalenessCanvas) {
+      this._stalenessCanvas = document.createElement("canvas");
+      this._stalenessCanvas.width = 32;
+      this._stalenessCanvas.height = 24;
+    }
+    const c = this._stalenessCanvas;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    try {
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      const cur = ctx.getImageData(0, 0, c.width, c.height).data;
+      const prev = this._lastPixels;
+      this._lastPixels = cur.slice(0);
+      if (prev) {
+        let diff = 0;
+        for (let i = 0; i < cur.length; i += 4) {
+          diff += Math.abs(cur[i] - prev[i]);
+        }
+        // A dark/static scene can have sub-1.0 mean delta even while streaming
+        // (8-bit noise floor). Consider the frame "changed" above 0.25, and
+        // require TWO consecutive unchanged samples before calling it stalled
+        // (one false sample from sampling mid-blend must not reload the feed).
+        const changed = diff / (cur.length / 4) > 0.25;
+        if (changed) {
+          this.relayImg._lastFrame = Date.now();
+          this._unchangedSamples = 0;
+        } else {
+          this._unchangedSamples = (this._unchangedSamples || 0) + 1;
+        }
+      } else {
+        this.relayImg._lastFrame = Date.now();
+      }
+    } catch (e) {
+      // tainted canvas — fall back to load-event freshness
+      return Date.now() - (this.relayImg._lastFrame || 0) < 15000;
+    }
+    // stalled only when: no "changed" sample for 10s AND 2+ consecutive
+    // unchanged pixel samples (runs 1/sec, so this is genuinely frozen)
+    const quietLong = Date.now() - (this.relayImg._lastFrame || 0) > 10000;
+    return !(quietLong && (this._unchangedSamples || 0) >= 2);
+  }
+
   refreshBadge() {
     if (!this.tile || !this.running) return;
     const badge = this.tile.querySelector(".badge");
     let live = false;
     if (this.mode === "cctv") {
-      // a decoded frame with real dimensions proves the stream works;
-      // bootstrap freshness tracking even if load events were missed
-      if (this.relayImg.complete && this.relayImg.naturalWidth > 0) {
-        if (!this.relayImg._lastFrame) this.relayImg._lastFrame = Date.now();
-        // each successful pose/HUD tick also proves frames keep arriving
-        if (this.lastPose) this.relayImg._lastFrame = Date.now();
-      }
-      live = this.relayImg.complete && this.relayImg.naturalWidth > 0 &&
-             (Date.now() - (this.relayImg._lastFrame || 0) < 15000);
+      live = this.checkStreamStaleness();
     } else {
       live = this.video.readyState >= 2 && !this.video.paused;
     }
     if (!live) {
       if (!badge.dataset.offline) {
         badge.dataset.offline = "1";
-        badge.textContent = "● OFFLINE";
-        badge.style.color = "var(--dim)";
+        badge.textContent = "● STALLED";
+        badge.style.color = "var(--warn)";
         this.state = "IDLE";
+        // a frozen stream is NOT stillness — drop the tracked body, reset
+        // the timer (unseen time never counts), and force a reconnect
+        this.bodies = [];
+        this.people = 0;
+        this.stillSince = null;
+        const wait = Math.round((Date.now() - (this.relayImg._lastFrame || Date.now())) / 1000);
+        this.setState("IDLE", `Stream stalled ${wait}s — reconnecting…`);
+        logEvent("error", this.name, "MJPEG stream stalled — reloading stream.");
+        if (Date.now() - (this._lastReloadAt || 0) > 30000) {
+          this._lastReloadAt = Date.now();
+          const url = this.relayImg.src;
+          this.relayImg.src = "";
+          setTimeout(() => { this.relayImg.src = url; }, 1500);
+        }
       }
       return;
     }
@@ -718,6 +777,75 @@ class CameraFeed {
     this.beginTest(reason, this.sceneVerdict);
   }
 
+  // AI-judged consciousness check: the model compares the CURRENT frame
+  // against its own last verdict and decides whether the person is
+  // responding to the alarm. Landmark motion can't tell a twitch from a
+  // reaction in hard viewing conditions — the AI, seeing the actual
+  // scene, can.
+  async aiJudgeReaction() {
+    const src = this.mode === "cctv" ? this.relayImg : this.video;
+    const sw = src.naturalWidth || src.videoWidth;
+    const sh = src.naturalHeight || src.videoHeight;
+    if (!sw || !sh) return null;
+    const c = document.createElement("canvas");
+    c.width = 640;
+    c.height = Math.round(640 * (sh / sw));
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    const b64 = c.toDataURL("image/jpeg", 0.7).split(",")[1];
+
+    const prior = this.sceneVerdict
+      ? `Previous check a few seconds ago saw: "${this.sceneVerdict.scene}" (${this.sceneVerdict.state}).`
+      : "No previous check.";
+    const prompt = `A home safety alarm just sounded to check if a person needs help. ${prior}
+Look at the scene NOW and decide: is the person RESPONDING to the alarm (changing position, sitting up, turning, raising arms, clearly awake and acting) or UNRESPONSIVE (same position as before, asleep, passed out, minor twitches do NOT count)?
+
+Answer ONLY with JSON, no markdown:
+{"response": "responding|unresponsive|unclear", "reason": "<max 15 words>"}
+Rules:
+- "responding" requires CLEAR, purposeful change vs the previous check — sitting up, turning the head/whole body toward the sound, getting up, waving.
+- Minor twitches, breathing, the same position as before = "unresponsive".
+- If genuinely impossible to tell: "unclear".`;
+    const body = JSON.stringify({
+      max_tokens: 120, temperature: 0.1,
+      messages: [
+        { role: "system", content: SYSTEM_POLICY },
+        { role: "user", content: [
+          { type: "text", text: prompt },
+          { type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } },
+        ]},
+      ],
+    });
+    try {
+      // proxy first (key hidden server-side), then direct ILMU
+      try {
+        const res = await fetch("/api/scene", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: b64, policy: prompt }),
+        });
+        if (res.ok) {
+          // the proxy returns a scene verdict; map a strongly-positive scene
+          // to responding — handled by caller below via sceneCheckNow instead
+        }
+      } catch (e) { /* no proxy */ }
+
+      if (CFG.ilmuKey && CFG.ilmuKey.trim()) {
+        const res = await fetch("https://api.ilmu.ai/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json",
+                     "Authorization": `Bearer ${CFG.ilmuKey.trim()}` },
+          body,
+        });
+        if (res.ok) {
+          const d = await res.json();
+          const m = d.choices?.[0]?.message?.content?.match(/\{.*\}/s);
+          if (m) return JSON.parse(m[0]);
+        }
+      }
+      return null;
+    } catch (e) { console.error("aiJudgeReaction:", e); return null; }
+  }
+
   // one-shot scene check, independent of the periodic cadence
   async sceneCheckNow() {
     const src = this.mode === "cctv" ? this.relayImg : this.video;
@@ -777,7 +905,7 @@ class CameraFeed {
     this.state = "TESTING";
     this.testStarted = performance.now();
     this.testReason = reason;
-    this.reactionFrames = 0;
+    this._reactionChecked = false;
     this.setState("TESTING", reason);
     logEvent("check_started", this.name, reason);
     alarmBeep(2);
@@ -790,26 +918,26 @@ class CameraFeed {
   static REACTION_MOTION = 0.016;   // was 0.004 — twitches no longer qualify
   static REACTION_WINDOW_S = 2.0;
 
-  runTest(motion, now) {
+  // Reaction is judged BY THE AI, not by landmark motion: a passed-out
+  // person twitches and landmark jitter can fake movement — the model sees
+  // the actual scene and compares against its previous verdict.
+  async runTest(motion, now) {
     const elapsed = (performance.now() - this.testStarted) / 1000;
-    // running motion average across the test window
-    if (motion !== null && motion >= 0) {
-      this._testMotionSum = (this._testMotionSum || 0) + motion;
-      this._testMotionN = (this._testMotionN || 0) + 1;
-    }
-    const avg = this._testMotionN
-      ? this._testMotionSum / this._testMotionN : 0;
-    const sustained = this._testMotionN >= 8
-      && avg >= CameraFeed.REACTION_MOTION / 2;
-    const spike = motion !== null && motion >= CameraFeed.REACTION_MOTION;
-
-    // clear ONLY on a big movement spike backed by sustained activity
-    if ((spike && sustained) || avg >= CameraFeed.REACTION_MOTION * 2) {
-      this.testStarted = null;
-      this.alerted = false;
-      this.setState("WATCHING", "Responded to the check — all clear.");
-      logEvent("checked", this.name, "Responded to the check — all clear.");
-      return;
+    // one AI judgment mid-test (at ~1/3 of the duration), then final
+    // verification happens in escalate()
+    if (!this._reactionChecked && elapsed >= CFG.testDuration / 3) {
+      this._reactionChecked = true;
+      const verdict = await this.aiJudgeReaction();
+      if (verdict && verdict.response === "responding") {
+        this.testStarted = null;
+        this.alerted = false;
+        this.setState("WATCHING",
+          `Responded to the check — AI verified: ${verdict.reason}`);
+        logEvent("checked", this.name,
+          `Responded to the check — AI verified: ${verdict.reason}`);
+        return;
+      }
+      // unresponsive or unclear: keep testing until duration expires
     }
     if (elapsed >= CFG.testDuration) {
       this.testStarted = null;
@@ -947,32 +1075,80 @@ class CameraFeed {
       }
       if (!result) { this.drawHud(); return; }
       const rawBodies = (result.landmarks || []).map(lm =>
-        analyseBody(lm, this.matchPrev(lm)));
+        analyseBody(lm, this.matchPrev(lm))).filter(Boolean);
 
-      // nearest-centroid identity matching against previous frame
+      // ── robust multi-person tracking ──
+      // 1. GREEDY EXCLUSIVE matching: every raw body claims the nearest
+      //    previous track; each track can be claimed only ONCE (prevents
+      //    two people stealing one identity).
       const matched = [];
-      for (const raw of rawBodies) {
-        let best = null, bestD = 0.25;
-        for (const prev of this.bodies) {
-          const d = Math.hypot(raw.centre.x - prev.centre.x,
-                               raw.centre.y - prev.centre.y);
-          if (d < bestD) { best = prev; bestD = d; }
+      const claimed = new Set();
+      const candidates = [];
+      for (let ri = 0; ri < rawBodies.length; ri++) {
+        for (let ti = 0; ti < this.bodies.length; ti++) {
+          if (claimed.has(ti)) continue;
+          const d = Math.hypot(rawBodies[ri].centre.x - this.bodies[ti].centre.x,
+                               rawBodies[ri].centre.y - this.bodies[ti].centre.y);
+          if (d < 0.30) candidates.push({ ri, ti, d });
         }
-        matched.push({ raw, prev: best });
       }
-      // keep stable per-person state
-      const newBodies = matched.map(({ raw, prev }) => {
+      candidates.sort((a, b) => a.d - b.d);   // closest pairs first
+      const riToTrack = new Map();
+      for (const c of candidates) {
+        if (riToTrack.has(c.ri) || claimed.has(c.ti)) continue;
+        riToTrack.set(c.ri, c.ti);
+        claimed.add(c.ti);
+      }
+      // 2. carry per-track state for matched bodies
+      const newBodies = rawBodies.map((raw, ri) => {
         const b = { ...raw };
+        const ti = riToTrack.get(ri);
+        const prev = ti === undefined ? null : this.bodies[ti];
         if (prev) {
           b.angle = raw.angle === null ? prev.angle : raw.angle;
           b.stillSince = prev.stillSince;
           b.personId = prev.personId;
-        } else {
-          b.personId = CameraFeed.nextPersonId++;
+          prev._seen = now;                    // track matched this frame
         }
         return b;
       });
-      this.bodies = newBodies;
+      // 3. PRESENCE DEBOUNCE: a track that failed its gate this frame is
+      //    kept alive for up to 1.5s (person briefly occluded / low conf)
+      //    instead of vanishing instantly; a NEW body must be seen 3
+      //    consecutive analyses before it becomes a tracked person
+      //    (kills ghost detections).
+      for (const prev of this.bodies) {
+        if (prev._seen === now) continue;
+        prev._missed = (prev._missed || 0) + 1;
+        if (prev._missed <= 5 && !newBodies.some(b => b.personId === prev.personId)) {
+          const b = { ...prev, motion: 0, present: true };
+          b.landmarks = prev.landmarks;       // hold last known pose
+          newBodies.push(b);
+        }
+      }
+      for (const b of newBodies) {
+        if (b._isNew === undefined) {
+          const existing = this._trackHistory && this._trackHistory.get(b.centre.x.toFixed(2)
+            + "," + b.centre.y.toFixed(2));
+          b._isNew = !existing;
+        }
+      }
+      // new-body confirmation counter (3 consecutive analyses)
+      const confirmed = [];
+      for (const b of newBodies) {
+        if (b.personId !== undefined) { confirmed.push(b); continue; }
+        const key = b.centre.x.toFixed(2) + "," + b.centre.y.toFixed(2);
+        this._newCounts = this._newCounts || new Map();
+        const n = (this._newCounts.get(key) || 0) + 1;
+        this._newCounts.set(key, n);
+        if (n >= 3) {
+          b.personId = CameraFeed.nextPersonId++;
+          confirmed.push(b);
+        }
+      }
+      // prune stale new-count entries
+      if (this._newCounts.size > 12) this._newCounts.clear();
+      this.bodies = confirmed;
       const rawCount = (result.landmarks || []).length;
       if (rawCount > 0 && this.bodies.length === 0
           && now - (this._lastRejectLog || 0) > 5000) {
